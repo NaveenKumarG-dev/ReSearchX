@@ -220,11 +220,8 @@ if tuple(scope) != state.get("active"):
 
 if run:
     try:
-        with st.spinner(
-            "Searching passages…"
-            if mode == "Search"
-            else "Retrieving passages and checking citations…"
-        ):
+        stage = st.empty()
+        with st.spinner("Working…", show_time=True):
             turn = {"mode": mode, "question": question.strip()}
             if mode == "Search":
                 if not question.strip():
@@ -240,14 +237,21 @@ if run:
                     if "answer" in t
                 ]
                 turn["answer"] = analyze(
-                    lib, scope, mode, question, history if mode == "Ask" else []
+                    lib,
+                    scope,
+                    mode,
+                    question,
+                    history if mode == "Ask" else [],
+                    progress=stage.caption,
                 )
             state.turns = (state.turns + [turn])[-20:]
     except LibraryError as err:
         st.warning(str(err))
     except Exception as err:  # noqa: BLE001 - sanitize provider errors
         code = str(err).lower()
-        if "429" in code or "quota" in code:
+        if "timeout" in code or "deadline" in code:
+            st.error("The request timed out. Retry or select fewer papers.")
+        elif "429" in code or "quota" in code:
             st.error("Gemini quota reached. Check your API plan or retry later.")
         elif "api_key" in code or "403" in code:
             st.error("Gemini access denied. Check the key and model permissions.")
@@ -255,6 +259,9 @@ if run:
             st.error(
                 "Request failed. Check connectivity and model settings, then retry with a shorter query."
             )
+
+    finally:
+        stage.empty()
 
 if state.turns:
     if st.button("Clear conversation", type="tertiary"):

@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from streamlit.testing.v1 import AppTest
 from test_assistant import Stub
@@ -41,3 +43,38 @@ def test_workspace(monkeypatch):
     assert not at.session_state.turns
     press(at, "Clear library and history")
     assert not at.multiselect
+
+
+@pytest.mark.live
+@pytest.mark.skipif(os.getenv("RUN_LIVE") != "1", reason="Opt-in Gemini UI test")
+def test_live_conversation():
+    at = AppTest.from_file("../app.py", default_timeout=480).run()
+    at.file_uploader[0].set_value(
+        [
+            (
+                "Atlas.pdf",
+                pdf("Atlas used an optical scanner.", "Atlas achieved 83% accuracy."),
+                "application/pdf",
+            ),
+            (
+                "Beacon.pdf",
+                pdf("Beacon used a thermal scanner.", "Beacon achieved 89% accuracy."),
+                "application/pdf",
+            ),
+        ]
+    ).run()
+    press(at, "Index papers")
+    at.text_input[0].set_value("Which paper used an optical scanner?")
+    press(at, "Ask Gemini")
+    assert any(
+        s.name == "Atlas.pdf" and s.page == 1
+        for f in at.session_state.turns[-1]["answer"].findings
+        for s in f.sources
+    )
+    at.text_input[0].set_value("What accuracy did that study achieve?")
+    press(at, "Ask Gemini")
+    assert any(
+        "83" in f.statement
+        and any(s.name == "Atlas.pdf" and s.page == 2 for s in f.sources)
+        for f in at.session_state.turns[-1]["answer"].findings
+    )

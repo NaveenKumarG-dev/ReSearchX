@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from langchain_core.prompts import ChatPromptTemplate
@@ -123,7 +124,15 @@ def resolve(claim, docs):
     return Finding(claim.topic, claim.statement, tuple(citations))
 
 
-def analyze(lib: Library, scope, mode, question, history=(), model=None):
+def analyze(
+    lib: Library,
+    scope,
+    mode,
+    question,
+    history=(),
+    model=None,
+    progress: Callable[[str], None] | None = None,
+):
     if mode == "Compare" and len(scope) < 2:
         raise LibraryError("Choose at least two papers to compare.")
     if not scope or len(scope) > 8:
@@ -134,6 +143,8 @@ def analyze(lib: Library, scope, mode, question, history=(), model=None):
     names = [lib.papers[key].name for key in scope]
     query = question.strip()
     if mode == "Ask" or history:
+        if progress:
+            progress("Resolving the question and planning searches…")
         plan = structured(
             model,
             Plan,
@@ -152,7 +163,11 @@ def analyze(lib: Library, scope, mode, question, history=(), model=None):
     searches = list(dict.fromkeys(s[:700] for s in searches if s.strip()))
 
     def retrieve(inputs):
+        if progress:
+            progress("Ranking passages across selected papers…")
         docs = lib.search(inputs, scope, limit=max(14, 5 * len(scope)), balanced=True)
+        if progress:
+            progress(f"Analyzing {len(docs)} passages with Gemini…")
         return payload(
             question=query,
             papers=names,
@@ -180,6 +195,8 @@ Include all evidence needed to support every part of a statement. Omit unsupport
     ]
     findings = []
     if valid:
+        if progress:
+            progress("Reviewing findings against source quotes…")
         review = structured(
             model,
             Review,
