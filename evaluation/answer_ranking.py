@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 
 from researchx.generation import gemini
 from researchx.library import Library, encoder
-from researchx.neural import cross_model, rerank
+from researchx.neural import cross_model, fused_order, rerank
 
 from .challenge import OUT
 from .grounding import trial
@@ -30,7 +30,8 @@ def run():
             docs = lib.search(row["queries"], [paper.id], limit=16, balanced=True)
             if [d.metadata["page"] for d in docs[:14]] != row["pages"]:
                 raise ValueError("Different plan")
-            ranked = rerank(ranker, case.query, docs)[:14]
+            # This historical Ask experiment predates the Search-only score adjustment.
+            ranked = rerank(ranker, case.query, docs, ordering=fused_order)[:14]
             baseline = row["arms"]["baseline"]
             # Avoid regenerating identical inputs.
             changed = ranked != docs[:14]

@@ -4,7 +4,7 @@ import json
 import math
 from statistics import mean
 
-from researchx.neural import fused_order
+from researchx.neural import fused_order, search_order
 
 from .metrics import metrics
 from .qasper import ROOT, load
@@ -135,6 +135,16 @@ def read(start, stop):
             rankings = {"hybrid": candidates}
             for name, idx in variants(logits, candidates[: len(logits)]):
                 rankings[name] = [candidates[j] for j in idx] + candidates[len(idx) :]
+            shipped = [candidates[j] for j in search_order(logits[:16])] + candidates[
+                16:
+            ]
+            if shipped != rankings["lead_0.5"]:
+                raise ValueError("Production order differs from the locked challenger")
+            if (
+                set(shipped[:5]) != set(rankings["rrf16"][:5])
+                or shipped[5:] != rankings["rrf16"][5:]
+            ):
+                raise ValueError("Unexpected change to result membership")
             if legacy:
                 info["parity"] = int(
                     [list(x) for x in rankings["rrf16"][:40]] == legacy[key]
@@ -201,6 +211,13 @@ def report(rows):
                 wrong_paper=sum(r["wrong_paper"] for r in arm),
                 ndcg_ci=interval(arm, base),
                 recall_ci=interval(arm, base, "r5"),
+                first_ci=interval(arm, base, "p1"),
+                first_gains=sum(
+                    a["p1"] > b["p1"] for a, b in zip(arm, base, strict=True)
+                ),
+                first_losses=sum(
+                    a["p1"] < b["p1"] for a, b in zip(arm, base, strict=True)
+                ),
             )
         result[scope] = {"totals": totals, "metrics": stats}
     return result
