@@ -20,7 +20,7 @@ Open [the reading room](http://127.0.0.1:8501). Add PDFs in the sidebar and choo
 
 ## Working with papers
 
-- **Search** ranks passages locally using semantic similarity and keyword relevance, then combines that order with a MiniLM cross-encoder over the top 16 chunks. Uncheck **Rerank with MiniLM** to skip the extra download and roughly 0.5 seconds of scoring. The first reranked search downloads model weights to `.cache/rank`. If scoring fails the app displays the hybrid results with a warning. Try exact dataset names or paraphrases. Results are candidates, even when the query has no clear answer.
+- **Search** ranks passages locally using semantic similarity and keyword relevance, then combines that order with a MiniLM cross-encoder over the top 16 chunks. A final step uses score differences to order the leading five while retaining exactly the same evidence set. Uncheck **Rerank with MiniLM** to skip the extra download and roughly 0.5 seconds of scoring. The first reranked search downloads model weights to `.cache/rank`. If scoring fails the app displays the hybrid results with a warning. Try exact dataset names or paraphrases. Results are candidates, even when the query has no clear answer.
 - **Ask** combines selected papers. Try “Which studies used independent test sets?” followed by “How did those studies measure error?”
 - **Summarize** covers objectives, approach, evaluation, results and limitations. Optionally specify a focus.
 - **Compare** examines methods, architecture, data and findings across at least two papers. Ask about comparability before interpreting score differences.
@@ -94,7 +94,7 @@ Remove-Item Env:RUN_LIVE
 
 ## Benchmark
 
-See the [reranking and faithfulness follow-up](RERANKING.md) for the current Search comparison. Read the [evaluation report](EVALUATION.md) for measured results, confidence intervals, scoring rules and limitations. The benchmark uses [AI2 QASPER](https://huggingface.co/datasets/allenai/qasper) v0.3 by Dasigi et al. (2021), listed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [paper](https://aclanthology.org/2021.naacl-main.365/). The [original train/dev tarball](https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz) is downloaded on demand and verified against the SHA-256 pinned in the loader. Only the development JSON is read. It maps arXiv IDs to sections and paragraphs, questions, answers and evidence strings. The loader preserves IDs and derives one-based paragraph judgments by whitespace-normalized exact matching across answerable annotations.
+See the [retrieval root cause analysis](RETRIEVAL_RCA.md) for the current Search comparison and the [reranking and faithfulness follow-up](RERANKING.md) for the preceding baseline. Read the [evaluation report](EVALUATION.md) for measured results, confidence intervals, scoring rules and limitations. The benchmark uses [AI2 QASPER](https://huggingface.co/datasets/allenai/qasper) v0.3 by Dasigi et al. (2021), listed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [paper](https://aclanthology.org/2021.naacl-main.365/). The [original train/dev tarball](https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz) is downloaded on demand and verified against the SHA-256 pinned in the loader. Only the development JSON is read. It maps arXiv IDs to sections and paragraphs, questions, answers and evidence strings. The loader preserves IDs and derives one-based paragraph judgments by whitespace-normalized exact matching across answerable annotations.
 
 Run from the repository root after syncing dependencies. No key is needed for the search sweep. The first run needs network access for the archive and two embedding snapshots. Expect several minutes on CPU. Local data, response traces and charts stay in ignored `data/`. A fresh checkout has no results. For a clean rerun use a new working directory or archive your previous `data/` folder first. Existing batches and completed live questions are resumed, so avoid mixing experiments from different revisions or model settings.
 
@@ -146,3 +146,21 @@ uv run --locked python -m evaluation.dashboard
 ```
 
 Inspect `data/challengers/summary.json` for both cohorts, paired intervals and grader counts. The dashboard also needs the original `data/summary.json`. Use the experiment selector to compare cohorts. The trial-specific prompts and candidate strategies live under `evaluation/`.
+
+## Retrieval root cause analysis
+
+[Read the stage-by-stage findings and paired comparisons](RETRIEVAL_RCA.md). This study compares against the full MiniLM Search policy from commit `9dbb025`. The original search and Ask studies retain their historical ordering and outputs.
+
+Run after `uv sync --locked` from the repository root. These commands use local models and require no Gemini calls. Uncached weights and the checksum-pinned QASPER archive need network access on first use.
+
+```sh
+uv run --locked python -m evaluation.trace_search
+uv run --locked python -m evaluation.diagnosis
+uv run --locked python -m evaluation.verify_search
+```
+
+The capture step processes 144 papers in 36 groups and can take several minutes. It resumes completed groups. Use a fresh `data/diagnosis-v1/` directory after changing a model, corpus or indexing configuration. Existing runs elsewhere under `data/` are untouched. If the earlier `data/challengers/rerank-*.json` files are present, the diagnosis also reports how many original rankings matched. The baseline is recomputed even without archived results.
+
+- `data/diagnosis-v1/summary.json` contains all ablations, grouped uncertainty estimates and diagnostics. Compare `rrf16` with `lead_0.5` for the production change.
+- `data/diagnosis-v1/metrics.json` contains per-query measurements for both search scopes, including unique-paragraph and displayed-slot metrics.
+- `data/diagnosis-v1/timings.json` contains the paired inference checks. Missing or mismatched source text, ordering or citation metadata fails verification.
