@@ -64,7 +64,7 @@ def digest(examples, model):
     ).hexdigest()
 
 
-def run():
+def grader():
     load_dotenv()
     model = os.getenv("JUDGE_MODEL", "gemini-3.5-flash-lite")
     judge = structured(
@@ -78,43 +78,55 @@ def run():
         Audit,
         RUBRIC,
     )
+    return model, judge
+
+
+def grade(case, rows, path, model, judge):
+    examples = items(case, rows)
+    fingerprint = digest(examples, model)
+    if path.exists() and json.loads(path.read_text())["digest"] == fingerprint:
+        return
+    with get_usage_metadata_callback() as usage:
+        audit = (
+            judge.invoke(
+                payload(findings=[{"id": i, **ex[2]} for i, ex in enumerate(examples)])
+            )
+            if examples
+            else Audit(grades=[])
+        )
+    if sorted(g.id for g in audit.grades) != list(range(len(examples))):
+        raise ValueError("Judge did not return one grade per finding")
+    results = [
+        {"profile": examples[g.id][0], "index": examples[g.id][1], **g.model_dump()}
+        for g in audit.grades
+    ]
+    path.write_text(
+        json.dumps(
+            {
+                "digest": fingerprint,
+                "model": model,
+                "grades": results,
+                "usage": usage.usage_metadata,
+            }
+        )
+    )
+    print(case.id[:8], len(results), flush=True)
+
+
+def run():
+    model, judge = grader()
     runs = {key: read(key) for key in ("baseline", "compact")}
     for paper in load()[::6]:
         case = paper.cases[0]
         if not all(case.id in run for run in runs.values()):
             continue
-        examples = items(case, {key: run[case.id] for key, run in runs.items()})
-        path = ROOT / f"grade-{case.id}.json"
-        fingerprint = digest(examples, model)
-        if path.exists() and json.loads(path.read_text())["digest"] == fingerprint:
-            continue
-        with get_usage_metadata_callback() as usage:
-            audit = (
-                judge.invoke(
-                    payload(
-                        findings=[{"id": i, **ex[2]} for i, ex in enumerate(examples)]
-                    )
-                )
-                if examples
-                else Audit(grades=[])
-            )
-        if sorted(g.id for g in audit.grades) != list(range(len(examples))):
-            raise ValueError("Judge did not return one grade per finding")
-        results = [
-            {"profile": examples[g.id][0], "index": examples[g.id][1], **g.model_dump()}
-            for g in audit.grades
-        ]
-        path.write_text(
-            json.dumps(
-                {
-                    "digest": fingerprint,
-                    "model": model,
-                    "grades": results,
-                    "usage": usage.usage_metadata,
-                }
-            )
+        grade(
+            case,
+            {key: run[case.id] for key, run in runs.items()},
+            ROOT / f"grade-{case.id}.json",
+            model,
+            judge,
         )
-        print(paper.id, len(results), flush=True)
 
 
 if __name__ == "__main__":
