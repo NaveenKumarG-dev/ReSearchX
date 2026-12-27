@@ -13,3 +13,4 @@ dev = ["pytest>=8", "reportlab>=4", "ruff>=0.12"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+markers = ["integration: loads the real local embedding model", "live: sends synthetic test data to Gemini"]
