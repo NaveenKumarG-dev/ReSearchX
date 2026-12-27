@@ -3,22 +3,23 @@
 import json
 from statistics import mean, median
 
+from .assess import TRIALS
 from .challenge import OUT
 from .judge import digest, items
 from .qasper import load
 from .summary import interval
 
 
-def retrieval(papers, start):
+def retrieval(papers, start, size=48):
     methods = ["baseline", "rewrite", "dual", "cross", "fusion"]
     results = {}
     rows = []
-    for i in range(start, start + 48, 4):
+    for i in range(start, start + size, 4):
         for label in ["batch", "rerank"]:
             rows.extend(json.loads((OUT / f"{label}-{i}.json").read_text()))
     for scope in ["single", "pool"]:
         ref = [r for r in rows if r["task"] == scope and r["method"] == "baseline"]
-        expected = {c.id for p in papers[start : start + 48] for c in p.cases}
+        expected = {c.id for p in papers[start : start + size] for c in p.cases}
         results[scope] = {}
         for method in methods:
             current = [r for r in rows if r["task"] == scope and r["method"] == method]
@@ -32,15 +33,15 @@ def retrieval(papers, start):
                 n=len(current),
                 median_ms=median(r["ms"] for r in current),
                 ci=interval(current, ref),
+                recall_ci=interval(current, ref, "r5"),
             )
             results[scope][method] = stats
     return results
 
 
-def generation(edited=False):
-    prefix = "edited" if edited else "answers"
-    label = "audit" if edited else "grade"
-    profiles = ("baseline", "edited" if edited else "focused")
+def generation(variant):
+    prefix, label = TRIALS[variant]
+    profiles = ("baseline", variant)
     results = {key: [] for key in profiles}
     for n, p in enumerate(load()[::3]):
         case = p.cases[0]
@@ -89,7 +90,8 @@ if __name__ == "__main__":
         name: retrieval(papers, start)
         for name, start in [("original", 0), ("additional", 48)]
     }
-    summary["generation"] = generation()
-    summary["revision"] = generation(edited=True)
+    summary["combined"] = retrieval(papers, 0, len(papers))
+    summary["generation"] = {name: generation(name) for name in TRIALS}
     (OUT / "summary.json").write_text(json.dumps(summary, indent=2))
-    print(json.dumps(summary["generation"], indent=2))
+    for method, arms in summary["generation"].items():
+        print(method, {name: score["all"] for name, score in arms.items()})

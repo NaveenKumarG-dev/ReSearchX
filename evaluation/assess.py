@@ -6,10 +6,15 @@ from .challenge import OUT
 from .judge import grade, grader
 from .qasper import load
 
+TRIALS = {
+    "focused": ("answers", "grade"),
+    "edited": ("edited", "audit"),
+    "ranked": ("ranked", "rankgrade"),
+}
 
-def run(edited=False):
-    prefix = "edited" if edited else "answers"
-    label = "audit" if edited else "grade"
+
+def run(variant):
+    prefix, label = TRIALS[variant]
     model, judge = grader()
     for n, paper in enumerate(load()[::3]):
         path = OUT / f"{prefix}-{n}.json"
@@ -26,5 +31,5 @@ def run(edited=False):
 
 
 if __name__ == "__main__":
-    run()
-    run(edited=True)
+    for variant in TRIALS:
+        run(variant)
