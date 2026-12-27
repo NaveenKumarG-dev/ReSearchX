@@ -1,7 +1,37 @@
 """Resolve source IDs locally before checking support with the model."""
 
+import re
+from decimal import Decimal
+
 from .generation import payload, structured
 from .schemas import Answer, Citation, Finding, Review
+
+PERCENT = re.compile(
+    r"(?<![\w.])([+\-−]?\d+(?:\.\d+)?)\s*(?:%|percent\b|per cent\b)", re.IGNORECASE
+)
+
+
+def percentages_supported(statement: str, quotes: list[str]) -> bool:
+    """Keep explicit percentages only if a cited quote supplies the same value."""
+
+    def values(text):
+        return {Decimal(v.replace("−", "-")) for v in PERCENT.findall(text)}
+
+    return values(statement) <= set().union(*(values(q) for q in quotes))
+
+
+def guard_percentages(answer: Answer, names: list[str]) -> Answer:
+    kept = [
+        f
+        for f in answer.findings
+        if percentages_supported(f.statement, [s.quote for s in f.sources])
+    ]
+    covered = {s.name for f in kept for s in f.sources}
+    return Answer(
+        kept,
+        [name for name in names if name not in covered],
+        answer.rejected + len(answer.findings) - len(kept),
+    )
 
 
 def resolve(claim, docs):

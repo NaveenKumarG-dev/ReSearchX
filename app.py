@@ -60,6 +60,10 @@ if papers:
         format_func=lambda key: papers[key].name,
         key="scope",
     )
+    if len(scope) > 1 and mode in ("Ask", "Search"):
+        st.caption(
+            "For a question about one study, select just that paper above. Use Compare to examine all selected studies together."
+        )
 else:
     scope = []
 hints = {

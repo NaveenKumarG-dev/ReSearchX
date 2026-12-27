@@ -8,7 +8,7 @@ from .generation import gemini, payload, writer_chain
 from .library import Library, LibraryError
 from .planning import TASKS, plan_search
 from .schemas import Answer, Claim, Draft, Plan, Review
-from .verification import verify
+from .verification import guard_percentages, verify
 
 __all__ = ["TASKS", "Answer", "Claim", "Draft", "Plan", "Review", "analyze", "gemini"]
 
@@ -23,6 +23,7 @@ def analyze(
     progress: Callable[[str], None] | None = None,
     *,
     context_limit: int | None = None,
+    post_filter: Callable[[Answer, list[str]], Answer] = guard_percentages,
 ) -> Answer:
     if mode == "Compare" and len(scope) < 2:
         raise LibraryError("Choose at least two papers to compare.")
@@ -57,4 +58,4 @@ def analyze(
     chain = RunnableLambda(retrieve) | RunnablePassthrough.assign(draft=writer)
     result = chain.invoke(searches)
     docs, draft = result["documents"], result["draft"]
-    return verify(model, docs, draft, names, progress)
+    return post_filter(verify(model, docs, draft, names, progress), names)

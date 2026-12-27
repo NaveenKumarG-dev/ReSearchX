@@ -50,7 +50,15 @@ def run(profile):
         start = perf_counter()
         try:
             with get_usage_metadata_callback() as usage:
-                answer = analyze(trace, [key], "Ask", case.query, **options)
+                # Preserve the original two review stages for paired replay.
+                answer = analyze(
+                    trace,
+                    [key],
+                    "Ask",
+                    case.query,
+                    post_filter=lambda answer, names: answer,
+                    **options,
+                )
             row = {
                 "qid": case.id,
                 "paper": paper.id,
