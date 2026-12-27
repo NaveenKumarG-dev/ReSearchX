@@ -1,0 +1,15 @@
+[project]
+name = "researchx"
+version = "0.1.0"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+ "streamlit>=1.52,<2", "langchain-core>=1,<2", "langchain-google-genai>=4,<5",
+ "langchain-text-splitters>=1,<2", "python-dotenv>=1", "pypdf>=6",
+ "fastembed>=0.7", "sqlite-vec>=0.1.6", "numpy>=2", "pydantic>=2"
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "reportlab>=4", "ruff>=0.12"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
