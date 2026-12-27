@@ -7,10 +7,18 @@ from dotenv import load_dotenv
 
 from researchx.assistant import TASKS, analyze
 from researchx.library import LibraryError
+from researchx.neural import DEPTH, cross_model, rerank
 from researchx.ui.results import render_history
 from researchx.ui.sidebar import sidebar
 
 load_dotenv()
+
+
+@st.cache_resource(show_spinner=False)
+def ranking_model():
+    return cross_model()
+
+
 st.set_page_config(
     page_title="ResearchX · Reading room",
     page_icon=":material/local_library:",
@@ -89,6 +97,12 @@ with st.form(f"request{mode}", clear_on_submit=False, border=True):
     )
     if mode != "Search":
         st.caption(TASKS[mode])
+    else:
+        use_cross = st.checkbox(
+            "Rerank with MiniLM",
+            value=True,
+            help="Rescore the top 16 passages locally. The first use downloads an additional model. Turn off for faster hybrid search.",
+        )
     run = st.form_submit_button(actions[mode], type="primary", disabled=not scope)
 if not papers:
     st.subheader("Start with your papers")
@@ -127,7 +141,16 @@ if run:
             if mode == "Search":
                 if not question.strip():
                     raise LibraryError("Enter a search term.")
-                turn["results"] = lib.search([question], scope)
+                candidates = lib.search([question], scope, limit=DEPTH)
+                if use_cross and len(candidates) > 1:
+                    stage.caption("Reranking passages locally…")
+                    try:
+                        candidates = rerank(ranking_model(), question, candidates)
+                    except Exception:  # noqa: BLE001 - optional model, preserve hybrid results
+                        st.warning(
+                            "MiniLM unavailable. Showing hybrid results. Check the model download or disable reranking."
+                        )
+                turn["results"] = candidates[:10]
             else:
                 history = [
                     {

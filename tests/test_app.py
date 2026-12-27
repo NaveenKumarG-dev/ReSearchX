@@ -32,7 +32,12 @@ def test_workspace(monkeypatch):
     press(at, "Index papers")
     assert len(at.multiselect[0].value) == 2
     at.segmented_control[0].set_value("Search").run()
+    assert at.checkbox[0].value
     at.text_input[0].set_value("accuracy")
+    press(at, "Search passages")
+    assert not at.warning
+    assert at.session_state.turns[-1]["results"][0].metadata["name"] == "Atlas.pdf"
+    at.checkbox[0].uncheck()
     press(at, "Search passages")
     assert at.session_state.turns[-1]["results"][0].metadata["name"] == "Atlas.pdf"
     at.segmented_control[0].set_value("Compare").run()

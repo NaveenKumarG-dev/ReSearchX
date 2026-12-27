@@ -3,38 +3,18 @@
 import json
 from time import perf_counter
 
+from researchx.neural import cross_model, fused_order
+
 from .challenge import OUT
 from .qasper import load
 from .search import score
 
 
-def cross_model():
-    from pathlib import Path
-
-    from fastembed.rerank.cross_encoder import TextCrossEncoder
-
-    cache = Path(".cache/rank")
-    cached = any(
-        cache.glob("models--Xenova--ms-marco-MiniLM-L-6-v2/snapshots/*/onnx/model.onnx")
-    )
-    return TextCrossEncoder(
-        "Xenova/ms-marco-MiniLM-L-6-v2",
-        cache_dir=str(cache),
-        threads=4,
-        local_files_only=cached,
-    )
-
-
 def order(logits, fuse=False):
-    neural = sorted(range(len(logits)), key=logits.__getitem__, reverse=True)
-    if not fuse:
-        return neural
-    # Equal reciprocal rank fusion over neural and first-stage order.
-    ranks = {idx: i for i, idx in enumerate(neural)}
-    return sorted(
-        range(len(logits)),
-        key=lambda i: 1 / (21 + i) + 1 / (21 + ranks[i]),
-        reverse=True,
+    return (
+        fused_order(logits)
+        if fuse
+        else sorted(range(len(logits)), key=logits.__getitem__, reverse=True)
     )
 
 

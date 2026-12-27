@@ -54,3 +54,20 @@ def test_grade_rejects_incomplete_judgment(tmp_path):
             "stub",
             RunnableLambda(lambda _: SimpleNamespace(grades=[])),
         )
+
+
+def test_neural_preserves_tail_and_provenance():
+    from researchx.neural import rerank
+
+    docs = [
+        SimpleNamespace(page_content=str(i), metadata={"page": i}) for i in range(20)
+    ]
+    model = SimpleNamespace(rerank=lambda q, texts, batch_size: [0, 4, 2, 1] + [0] * 12)
+    results = rerank(model, "query", docs)
+    assert results[0] is docs[1]
+    assert results[16:] == docs[16:]
+    assert sorted(d.metadata["page"] for d in results) == list(range(20))
+    for invalid in [[1], [float("nan")] * 16]:
+        model.rerank = lambda *args, values=invalid, **kwargs: values
+        with pytest.raises(ValueError, match="Invalid cross-encoder"):
+            rerank(model, "query", docs)
