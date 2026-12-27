@@ -69,3 +69,14 @@ def test_semantics():
         )
         == 2
     )
+
+
+def test_subquery_coverage():
+    lib = Library(Model())
+    paper = lib.add(
+        "study.pdf", pdf("Abstract", "Overview", "Methodology", "Limitations")
+    )
+    docs = lib.search(
+        ["methodology", "limitations"], [paper.id], limit=2, balanced=True
+    )
+    assert {doc.metadata["page"] for doc in docs} == {3, 4}

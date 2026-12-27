@@ -138,6 +138,7 @@ class Library:
         with self.lock:
             groups = [[key] for key in scope] if balanced else [scope]
             scores = {}
+            anchors = set()
             for query, embedding in zip(
                 queries, self.model.query_embed(queries), strict=True
             ):
@@ -184,16 +185,26 @@ class Library:
                         if match
                         else []
                     )
+                    local = {}
                     for rows in (dense, lexical):
                         for rank, (idx,) in enumerate(rows, 1):
-                            scores[idx] = scores.get(idx, 0) + 1 / (20 + rank)
+                            local[idx] = local.get(idx, 0) + 1 / (20 + rank)
+                    # Reserve the best passage for each facet in each paper.
+                    if local and balanced:
+                        anchors.add(max(local, key=local.get))
+                    for idx, score in local.items():
+                        scores[idx] = scores.get(idx, 0) + score
             ranked = []
             seen = set()
             for idx in sorted(scores, key=scores.get, reverse=True):
                 key, page, body = self.db.execute(
                     "SELECT paper,page,body FROM passages WHERE rowid=?", (idx,)
                 ).fetchone()
-                priority = (key, page) in seen
+                # Penalize repetition without burying a strong same-page match.
+                priority = (
+                    idx not in anchors,
+                    -scores[idx] * (0.8 if (key, page) in seen else 1),
+                )
                 seen.add((key, page))
                 ranked.append(
                     (
