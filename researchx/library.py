@@ -145,7 +145,26 @@ class Library:
                     w
                     for w in re.findall(r"\w+", query.lower())
                     if w
-                    not in "a an of in and or to the how does was were for is what are on with".split()
+                    not in [
+                        "a",
+                        "an",
+                        "of",
+                        "in",
+                        "and",
+                        "or",
+                        "to",
+                        "the",
+                        "how",
+                        "does",
+                        "was",
+                        "were",
+                        "for",
+                        "is",
+                        "what",
+                        "are",
+                        "on",
+                        "with",
+                    ]
                 ]
                 match = " OR ".join(f'"{w}"' for w in dict.fromkeys(terms[:48]))
                 for group in groups:
