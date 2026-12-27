@@ -1,13 +1,14 @@
 """Streamlit entry point. Only model weights are shared across sessions."""
 
 import os
-from html import escape
 
 import streamlit as st
 from dotenv import load_dotenv
 
 from researchx.assistant import TASKS, analyze
-from researchx.library import Library, LibraryError, encoder
+from researchx.library import LibraryError
+from researchx.ui.results import render_history
+from researchx.ui.sidebar import sidebar
 
 load_dotenv()
 st.set_page_config(
@@ -31,111 +32,7 @@ st.html("""
 </style>""")
 
 
-@st.cache_resource(show_spinner=False)
-def weights():
-    return encoder()
-
-
-def plain(text):
-    st.html(f"<div style='overflow-wrap:anywhere'>{escape(text)}</div>")
-
-
-def export(turn):
-    lines = [turn["mode"], turn["question"], ""]
-    for f in turn["answer"].findings:
-        lines.extend([f.topic, f.statement])
-        for s in f.sources:
-            lines.append(f"  {s.name}, PDF p. {s.page} — “{s.quote}”")
-        lines.append("")
-    if turn["answer"].missing:
-        lines.append("No verified coverage for " + ", ".join(turn["answer"].missing))
-    return "\n".join(lines)
-
-
-def show_answer(turn, index):
-    answer = turn["answer"]
-    if not answer.findings:
-        st.warning(
-            "Insufficient verified evidence. Try a narrower question or inspect Search results."
-        )
-    for f in answer.findings:
-        st.html(
-            f'<div class="kicker">{escape(f.topic)}</div><div class="finding">{escape(f.statement)}</div>'
-        )
-        for s in f.sources:
-            with st.expander(
-                f"{s.name} · PDF p. {s.page}", icon=":material/format_quote:"
-            ):
-                st.html(f'<div class="quote">{escape(s.quote)}</div>')
-                st.caption("Surrounding passage")
-                plain(s.passage)
-    if answer.missing:
-        st.caption("No verified coverage for")
-        plain(", ".join(answer.missing))
-    if answer.rejected:
-        st.caption(f"{answer.rejected} findings withheld during citation review.")
-    if answer.findings:
-        st.download_button(
-            "Download notes",
-            export(turn),
-            "researchx.txt",
-            key=f"notes{index}",
-            icon=":material/download:",
-        )
-
-
-with st.sidebar:
-    st.html('<div class="brand">ResearchX</div>')
-    st.caption("PERSONAL LIBRARY")
-    files = st.file_uploader(
-        "Add papers",
-        type=["pdf"],
-        accept_multiple_files=True,
-        key=f"files{state.batch}",
-    )
-    if st.button("Index papers", type="primary", width="stretch", disabled=not files):
-        for file in files:
-            with st.spinner("Indexing PDF…"):
-                try:
-                    if "library" not in state:
-                        state.library = Library(weights())
-                    before = len(state.library.papers)
-                    paper = state.library.add(file.name, file.getvalue())
-                    if len(state.library.papers) == before:
-                        st.info("Already indexed")
-                    else:
-                        state.turns = []
-                        state.pop("scope", None)
-                        st.success("Indexed")
-                    plain(paper.name)
-                except LibraryError as err:
-                    plain(file.name)
-                    st.error(str(err))
-                except Exception:  # noqa: BLE001 - avoid showing raw PDF or model errors
-                    plain(file.name)
-                    st.error(
-                        "Indexing failed. Check model download access and SQLite extension support."
-                    )
-    lib = state.get("library")
-    papers = lib.papers if lib else {}
-    st.divider()
-    st.subheader(f"Library · {len(papers)}")
-    for paper in papers.values():
-        plain(paper.name)
-        st.caption(f"{paper.pages} pages · {paper.passages} passages")
-        if paper.skipped:
-            st.caption("No text on PDF pages " + ", ".join(map(str, paper.skipped)))
-    if papers and st.button("Clear library and history", width="stretch"):
-        state.library.close()
-        del state.library
-        state.batch += 1
-        state.turns = []
-        state.pop("scope", None)
-        st.rerun()
-    st.caption(
-        "Session only. Refreshing can clear your library. Search runs locally. Analysis sends excerpts, filenames and questions to Gemini."
-    )
-
+lib, papers = sidebar(state)
 st.html("""<div class="banner"><div class="kicker">ResearchX &nbsp; / &nbsp; Reading room</div>
 <div class="headline">Explore the evidence</div>
 Search across papers and trace findings back to the page.</div>""")
@@ -263,23 +160,4 @@ if run:
     finally:
         stage.empty()
 
-if state.turns:
-    if st.button("Clear conversation", type="tertiary"):
-        state.turns = []
-        st.rerun()
-    for i, turn in reversed(list(enumerate(state.turns))):
-        with st.container(border=True):
-            st.badge(turn["mode"])
-            if turn["question"]:
-                plain(turn["question"])
-            st.divider()
-            if "answer" in turn:
-                show_answer(turn, i)
-            else:
-                for doc in turn["results"]:
-                    meta = doc.metadata
-                    st.html(
-                        f"""<div class="kicker">{escape(meta["name"])} · PDF p. {meta["page"]}</div>"""
-                    )
-                    plain(doc.page_content)
-                    st.divider()
+render_history(state)
