@@ -20,7 +20,7 @@ Open [the reading room](http://127.0.0.1:8501). Add PDFs in the sidebar and choo
 
 ## Working with papers
 
-- **Search** ranks passages locally using semantic similarity and keyword relevance. Try exact dataset names or paraphrases. Results are candidates, even when the query has no clear answer.
+- **Search** ranks passages locally using semantic similarity and keyword relevance, then combines that order with a MiniLM cross-encoder over the top 16 chunks. Uncheck **Rerank with MiniLM** to skip the extra download and roughly 0.5 seconds of scoring. The first reranked search downloads model weights to `.cache/rank`. If scoring fails the app displays the hybrid results with a warning. Try exact dataset names or paraphrases. Results are candidates, even when the query has no clear answer.
 - **Ask** combines selected papers. Try “Which studies used independent test sets?” followed by “How did those studies measure error?”
 - **Summarize** covers objectives, approach, evaluation, results and limitations. Optionally specify a focus.
 - **Compare** examines methods, architecture, data and findings across at least two papers. Ask about comparability before interpreting score differences.
@@ -37,7 +37,7 @@ The application keeps its existing ResearchX package name. The Streamlit entry p
 | `domain.py`, `library.py` | Domain records and protocols, session locking and the public add/search/close API |
 | `pdf.py`, `chunking.py`, `ingestion.py` | Parse PDFs, split pages, validate imports and publish metadata after transactional indexing |
 | `embeddings.py`, `storage.py` | FastEmbed factory and SQLite vector/FTS adapter. Infer vector dimensions on first write |
-| `retrieval.py`, `reranking.py` | Candidate selection and weighted rank fusion, then diversity, phrase boosts and scope balancing |
+| `retrieval.py`, `reranking.py`, `neural.py` | Candidate selection and weighted rank fusion, then diversity, phrase boosts and scope balancing |
 | `assistant.py`, `planning.py` | LangChain orchestration, history resolution, complementary searches and context budgets |
 | `generation.py`, `schemas.py`, `verification.py` | Gemini provider, structured models, citation resolution, claim review and percentage checks |
 | `ui/sidebar.py`, `ui/results.py`, root `app.py` | Import controls, evidence views and notes export, workspace state and requests |
@@ -94,7 +94,7 @@ Remove-Item Env:RUN_LIVE
 
 ## Benchmark
 
-Read the [evaluation report](EVALUATION.md) for measured results, confidence intervals, scoring rules and limitations. The benchmark uses [AI2 QASPER](https://huggingface.co/datasets/allenai/qasper) v0.3 by Dasigi et al. (2021), listed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [paper](https://aclanthology.org/2021.naacl-main.365/). The [original train/dev tarball](https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz) is downloaded on demand and verified against the SHA-256 pinned in the loader. Only the development JSON is read. It maps arXiv IDs to sections and paragraphs, questions, answers and evidence strings. The loader preserves IDs and derives one-based paragraph judgments by whitespace-normalized exact matching across answerable annotations.
+See the [reranking and faithfulness follow-up](RERANKING.md) for the current Search comparison. Read the [evaluation report](EVALUATION.md) for measured results, confidence intervals, scoring rules and limitations. The benchmark uses [AI2 QASPER](https://huggingface.co/datasets/allenai/qasper) v0.3 by Dasigi et al. (2021), listed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [paper](https://aclanthology.org/2021.naacl-main.365/). The [original train/dev tarball](https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz) is downloaded on demand and verified against the SHA-256 pinned in the loader. Only the development JSON is read. It maps arXiv IDs to sections and paragraphs, questions, answers and evidence strings. The loader preserves IDs and derives one-based paragraph judgments by whitespace-normalized exact matching across answerable annotations.
 
 Run from the repository root after syncing dependencies. No key is needed for the search sweep. The first run needs network access for the archive and two embedding snapshots. Expect several minutes on CPU. Local data, response traces and charts stay in ignored `data/`. A fresh checkout has no results. For a clean rerun use a new working directory or archive your previous `data/` folder first. Existing batches and completed live questions are resumed, so avoid mixing experiments from different revisions or model settings.
 
@@ -123,3 +123,26 @@ uv run --locked python -m evaluation.dashboard
 Use `GEMINI_API_KEY` in the environment or ignored `.env`. The measured writer was `gemini-3.1-flash-lite` and the judge was `gemini-3.5-flash-lite` (override via `GEMINI_MODEL` and `JUDGE_MODEL`). The sample uses the first eligible question in every sixth paper. The compact trial uses six passages instead of 14. The seeded question order and model settings are fixed, while service-side model revisions and sampling can change results.
 
 The measured FastEmbed snapshots were `Qdrant/bge-small-en-v1.5-onnx-Q` revision `aa8f8b060edb00e03bfdd08813a2949946c8ba55` and `Qdrant/all-MiniLM-L6-v2-onnx` revision `d13954661f83248295ba75c1ed411eef3b7b936e`. FastEmbed uses the available local snapshot or downloads from the model repository. Check the revisions under `.cache/embed` before comparing reruns.
+
+### Reproduce the reranking and faithfulness comparison
+
+Run the original search sweep first. The challenge checks the saved 133-question rankings for exact parity and adds 171 questions from 48 more papers. It saves intermediate files under ignored `data/challengers/`. Reserve a fresh directory for each revision. Existing files are resumed. The local model used was `Xenova/ms-marco-MiniLM-L-6-v2`, snapshot `a09144355adeed5f58c8ed011d209bf8ee5a1fec`. The installed FastEmbed version downloads the currently available snapshot if uncached.
+
+```sh
+uv run --locked python -m evaluation.challenge
+uv run --locked python -m evaluation.cross
+```
+
+The following second stage requires `evaluation.live baseline` from the previous section. It uses the configured Gemini key for writing, review, revisions and blinded scoring. It can consume substantial quota across 16 questions and three paired trials. Only `evaluation.plans`, `evaluation.paired` and `evaluation.dashboard` below run without Gemini calls. Keep model settings consistent. If a provider request fails, rerun the affected command to finish missing questions before continuing.
+
+```sh
+uv run --locked python -m evaluation.grounding
+uv run --locked python -m evaluation.plans
+uv run --locked python -m evaluation.revision
+uv run --locked python -m evaluation.answer_ranking
+uv run --locked python -m evaluation.assess
+uv run --locked python -m evaluation.paired
+uv run --locked python -m evaluation.dashboard
+```
+
+Inspect `data/challengers/summary.json` for both cohorts, paired intervals and grader counts. The dashboard also needs the original `data/summary.json`. Use the experiment selector to compare cohorts. The trial-specific prompts and candidate strategies live under `evaluation/`.
