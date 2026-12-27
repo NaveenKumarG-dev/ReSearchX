@@ -1,32 +1,21 @@
-"""Run against original checkout cef54a9 with only the PDF reader substituted."""
+"""Capture default rankings. For pre-refactor behavior run from 4fc90f6."""
 
 import json
 from time import perf_counter
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from researchx.library import Library, encoder
 
 from .qasper import ROOT, load
 
 
-def add(lib, p):
-    pages = [SimpleNamespace(extract_text=lambda text=t: text) for t in p.pages]
-    with patch(
-        "researchx.library.PdfReader",
-        return_value=SimpleNamespace(is_encrypted=False, pages=pages),
-    ):
-        return lib.add(p.id, b"%PDF-" + p.id.encode()).id
-
-
 def run():
     papers = load()
     model = encoder()
-    with (ROOT / "original.jsonl").open("w") as out:
+    with (ROOT / "reference.jsonl").open("w") as out:
         for i in range(0, len(papers), 4):
             lib = Library(model)
             batch = papers[i : i + 4]
-            keys = {p.id: add(lib, p) for p in batch}
+            keys = {p.id: lib.add_pages(p.id, p.id, p.pages).id for p in batch}
             for p in batch:
                 for case in p.cases:
                     for task, scope in [
@@ -52,7 +41,7 @@ def run():
                             file=out,
                             flush=True,
                         )
-            lib.db.close()
+            lib.close()
             print(i + len(batch), flush=True)
 
 

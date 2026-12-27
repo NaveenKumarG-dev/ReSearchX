@@ -46,7 +46,7 @@ def test_atomic():
     with pytest.raises(ValueError):
         lib.add("two.pdf", pdf("one", "two"))
     for table in ("passages", "words"):
-        assert lib.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)
+        assert lib.store.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)
     assert not lib.papers
 
 

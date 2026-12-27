@@ -126,7 +126,7 @@ with st.sidebar:
         if paper.skipped:
             st.caption("No text on PDF pages " + ", ".join(map(str, paper.skipped)))
     if papers and st.button("Clear library and history", width="stretch"):
-        state.library.db.close()
+        state.library.close()
         del state.library
         state.batch += 1
         state.turns = []
