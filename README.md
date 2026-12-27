@@ -30,17 +30,41 @@ Open a citation to see the quote and its surrounding passage. Page numbers count
 
 ## Architecture
 
-| Module | Responsibility |
+The application keeps its existing ResearchX package name. The Streamlit entry point and evaluation commands use the same domain code.
+
+| Module under `researchx/` | Responsibility |
 | --- | --- |
-| `researchx/library.py` | pypdf extraction, LangChain recursive splitting, FastEmbed inference and per-session SQLite storage |
-| `researchx/assistant.py` | LangChain prompt and runnable pipeline, Gemini structured output, citation resolution and claim review |
-| `app.py` | Streamlit upload, paper selection, session history, evidence inspection and export |
-| `tests/` | Generated ReportLab PDFs, retrieval and transaction checks, simulated and live Gemini tests, Streamlit AppTest |
+| `domain.py`, `library.py` | Domain records and protocols, session locking and the public add/search/close API |
+| `pdf.py`, `chunking.py`, `ingestion.py` | Parse PDFs, split pages, validate imports and publish metadata after transactional indexing |
+| `embeddings.py`, `storage.py` | FastEmbed factory and SQLite vector/FTS adapter. Infer vector dimensions on first write |
+| `retrieval.py`, `reranking.py` | Candidate selection and weighted rank fusion, then diversity, phrase boosts and scope balancing |
+| `assistant.py`, `planning.py` | LangChain orchestration, history resolution, complementary searches and context budgets |
+| `generation.py`, `schemas.py`, `verification.py` | Gemini provider, structured models, citation resolution, claim review and percentage checks |
+| `ui/sidebar.py`, `ui/results.py`, root `app.py` | Import controls, evidence views and notes export, workspace state and requests |
+| Root `evaluation/` | QASPER reader, search experiments, live trials, judge, paired statistics and charts |
 
 1. SHA-256 identifies duplicate files. Each page is split independently into passages of up to 1,050 characters with a target overlap of 160. A transaction writes 384-dimensional BGE-small-en-v1.5 vectors and FTS5 entries together.
 2. Gemini resolves follow-ups into standalone questions and generates up to three complementary searches. Other analysis modes add queries for methodology, evaluation and limitations.
 3. SQLite with sqlite-vec computes exact cosine distance over scoped vectors. FTS5 ranks matching terms by BM25. Reciprocal rank fusion combines the top 40 results per channel with a rank constant of 20. Analysis prioritizes each query’s leading match per paper, discounts redundant pages and interleaves papers within a 14–40 passage budget.
-4. Gemini returns structured findings and passage IDs. The application rejects missing or invalid IDs and requires contiguous quotes from whitespace-normalized text. It derives filenames and page numbers from local metadata. A separate Gemini pass checks claims against the quotes. Unsupported findings are withheld and missing coverage is shown.
+4. Gemini returns structured findings and passage IDs. The application rejects missing or invalid IDs and requires contiguous quotes from whitespace-normalized text. It derives filenames and page numbers from local metadata. A separate Gemini pass checks claims against the quotes. A final check suppresses explicit percentage claims missing from cited quotes. Rejected findings are withheld and missing coverage is shown.
+
+### Extension points
+
+Pass a reader, chunker, embedding model, store or retriever to `Library`. A reader returns ordered page strings. `add_pages` bypasses PDF decoding for already parsed text. Implement the `Embedder` and `Store` protocols for replacement adapters, preserving atomic writes and scoped queries. Rebuild the library when changing embedding models, even when dimensions match. Inject a LangChain chat model supporting JSON-schema structured output into `analyze(model=...)`. Its optional `context_limit` must allow at least one passage per selected paper.
+
+```python
+from researchx.chunking import Chunker
+from researchx.embeddings import encoder
+from researchx.library import Library
+from researchx.reranking import Reranker
+from researchx.retrieval import Retrieval
+
+library = Library(
+    encoder(),
+    chunker=Chunker(size=520, overlap=80),
+    retriever=Retrieval(dense_weight=2, reranker=Reranker(phrase_weight=0)),
+)
+```
 
 ## Data handling and limits
 
@@ -54,8 +78,8 @@ Open a citation to see the quote and its surrounding passage. Page numbers count
 
 ```sh
 uv run --locked pytest -q
-uv run --locked ruff check app.py researchx tests
-uv run --locked ruff format --check app.py researchx tests
+uv run --locked ruff check app.py researchx evaluation tests
+uv run --locked ruff format --check app.py researchx evaluation tests
 ```
 
 Default tests include the real embedding model and Streamlit with a simulated Gemini responder. Use `pytest -m "not integration and not live"` inside the environment for lightweight checks without model downloads.
@@ -67,3 +91,35 @@ $env:RUN_LIVE = "1"
 uv run --locked pytest -m live -q
 Remove-Item Env:RUN_LIVE
 ```
+
+## Benchmark
+
+Read the [evaluation report](EVALUATION.md) for measured results, confidence intervals, scoring rules and limitations. The benchmark uses [AI2 QASPER](https://huggingface.co/datasets/allenai/qasper) v0.3 by Dasigi et al. (2021), listed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [paper](https://aclanthology.org/2021.naacl-main.365/). The [original train/dev tarball](https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz) is downloaded on demand and verified against the SHA-256 pinned in the loader. Only the development JSON is read. It maps arXiv IDs to sections and paragraphs, questions, answers and evidence strings. The loader preserves IDs and derives one-based paragraph judgments by whitespace-normalized exact matching across answerable annotations.
+
+Run from the repository root after syncing dependencies. No key is needed for the search sweep. The first run needs network access for the archive and two embedding snapshots. Expect several minutes on CPU. Local data, response traces and charts stay in ignored `data/`. A fresh checkout has no results. For a clean rerun use a new working directory or archive your previous `data/` folder first. Existing batches and completed live questions are resumed, so avoid mixing experiments from different revisions or model settings.
+
+```sh
+uv run --locked python -m evaluation.search
+uv run --locked python -m evaluation.summary
+uv run --locked python -m evaluation.dashboard
+```
+
+Open `data/dashboard.html` locally for interactive charts. The summary command checks paired IDs and settings. The search sweep saves one JSON per index and four-paper group with IDs, judgments, ranks, latency, configuration and metrics. `data/summary.json` contains aggregate retrieval results and, when available, live scores. The default experiment uses 48 papers from sorted IDs shuffled with seed 1729. Paragraphs serve as logical pages. Dataset evidence numbers are not physical PDF pages.
+
+For original-code parity, use a separate checkout of commit `4fc90f6` and run `uv run --locked python -m evaluation.baseline` there. Copy the resulting ignored `data/original.jsonl` into this checkout’s `data/` before running the summary command. It compares the full original rankings against the refactored baseline. The same command on current code writes `data/reference.jsonl` for a new reference run.
+
+### Opt-in Gemini trials
+
+The next commands send public benchmark material to Google and consume quota. Each arm runs eight questions with up to three API calls per question plus retries. The separate judge grades shuffled findings in up to eight additional calls. The two arms use the original review policy to allow before/after replay of the percentage check. Real outputs and timing vary. Complete both arms and grading before summarizing once live files exist.
+
+```sh
+uv run --locked python -m evaluation.live baseline
+uv run --locked python -m evaluation.live compact
+uv run --locked python -m evaluation.judge
+uv run --locked python -m evaluation.summary
+uv run --locked python -m evaluation.dashboard
+```
+
+Use `GEMINI_API_KEY` in the environment or ignored `.env`. The measured writer was `gemini-3.1-flash-lite` and the judge was `gemini-3.5-flash-lite` (override via `GEMINI_MODEL` and `JUDGE_MODEL`). The sample uses the first eligible question in every sixth paper. The compact trial uses six passages instead of 14. The seeded question order and model settings are fixed, while service-side model revisions and sampling can change results.
+
+The measured FastEmbed snapshots were `Qdrant/bge-small-en-v1.5-onnx-Q` revision `aa8f8b060edb00e03bfdd08813a2949946c8ba55` and `Qdrant/all-MiniLM-L6-v2-onnx` revision `d13954661f83248295ba75c1ed411eef3b7b936e`. FastEmbed uses the available local snapshot or downloads from the model repository. Check the revisions under `.cache/embed` before comparing reruns.
