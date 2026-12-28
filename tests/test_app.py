@@ -32,12 +32,13 @@ def test_workspace(monkeypatch):
     press(at, "Index papers")
     assert len(at.multiselect[0].value) == 2
     at.segmented_control[0].set_value("Search").run()
-    assert at.checkbox[0].value
+    assert at.radio[0].value == "MiniLM-L6"
+    assert "MiniLM-L12" not in at.radio[0].options
     at.text_input[0].set_value("accuracy")
     press(at, "Search passages")
     assert not at.warning
     assert at.session_state.turns[-1]["results"][0].metadata["name"] == "Atlas.pdf"
-    at.checkbox[0].uncheck()
+    at.radio[0].set_value("Hybrid only")
     press(at, "Search passages")
     assert at.session_state.turns[-1]["results"][0].metadata["name"] == "Atlas.pdf"
     at.segmented_control[0].set_value("Compare").run()
@@ -48,6 +49,37 @@ def test_workspace(monkeypatch):
     assert not at.session_state.turns
     press(at, "Clear library and history")
     assert not at.multiselect
+
+
+@pytest.mark.integration
+def test_single_paper_ranking_and_fallback(monkeypatch):
+    from researchx import neural
+
+    at = AppTest.from_file("../app.py", default_timeout=90).run()
+    at.file_uploader[0].set_value(
+        [
+            (
+                "Atlas.pdf",
+                pdf("Solar wind flows.", "The graph has two edges."),
+                "application/pdf",
+            )
+        ]
+    ).run()
+    press(at, "Index papers")
+    at.segmented_control[0].set_value("Search").run()
+    at.radio[0].set_value("MiniLM-L12")
+    at.text_input[0].set_value("solar wind")
+    press(at, "Search passages")
+    assert not at.warning
+    assert at.session_state.turns[-1]["results"][0].metadata["page"] == 1
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(neural, "rerank", unavailable)
+    press(at, "Search passages")
+    assert "Showing hybrid results" in at.warning[0].value
+    assert at.session_state.turns[-1]["results"][0].metadata["page"] == 1
 
 
 @pytest.mark.live

@@ -7,7 +7,15 @@ from dotenv import load_dotenv
 
 from researchx.assistant import TASKS, analyze
 from researchx.library import LibraryError
-from researchx.neural import DEPTH, cross_model, rerank
+from researchx.neural import (
+    DEPTH,
+    L6,
+    L12,
+    cross_model,
+    rerank,
+    search_order,
+    z_fusion_order,
+)
 from researchx.ui.results import render_history
 from researchx.ui.sidebar import sidebar
 
@@ -15,8 +23,8 @@ load_dotenv()
 
 
 @st.cache_resource(show_spinner=False)
-def ranking_model():
-    return cross_model()
+def ranking_model(name):
+    return cross_model(name)
 
 
 st.set_page_config(
@@ -98,10 +106,14 @@ with st.form(f"request{mode}", clear_on_submit=False, border=True):
     if mode != "Search":
         st.caption(TASKS[mode])
     else:
-        use_cross = st.checkbox(
-            "Rerank with MiniLM",
-            value=True,
-            help="Rescore the top 16 passages locally. The first use downloads an additional model. Turn off for faster hybrid search.",
+        options = ["MiniLM-L6", "Hybrid only"]
+        if len(scope) == 1:
+            options.insert(1, "MiniLM-L12")
+        ranking = st.radio(
+            "Passage ranking",
+            options,
+            horizontal=True,
+            help="MiniLM downloads a local model on first use. L6 scores 16 candidates. L12 scores 32 and is available for a single paper. Hybrid skips neural reranking.",
         )
     run = st.form_submit_button(actions[mode], type="primary", disabled=not scope)
 if not papers:
@@ -141,11 +153,19 @@ if run:
             if mode == "Search":
                 if not question.strip():
                     raise LibraryError("Enter a search term.")
-                candidates = lib.search([question], scope, limit=DEPTH)
-                if use_cross and len(candidates) > 1:
+                deep = ranking == "MiniLM-L12"
+                depth = 32 if deep else DEPTH
+                candidates = lib.search([question], scope, limit=depth)
+                if ranking != "Hybrid only" and len(candidates) > 1:
                     stage.caption("Reranking passages locally…")
                     try:
-                        candidates = rerank(ranking_model(), question, candidates)
+                        candidates = rerank(
+                            ranking_model(L12 if deep else L6),
+                            question,
+                            candidates,
+                            ordering=z_fusion_order if deep else search_order,
+                            depth=depth,
+                        )
                     except Exception:  # noqa: BLE001 - optional model, preserve hybrid results
                         st.warning(
                             "MiniLM unavailable. Showing hybrid results. Check the model download or disable reranking."

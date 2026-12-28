@@ -1,33 +1,50 @@
-"""Optional second stage for unbalanced, raw-question passage search."""
+"""Optional second stage cross-encoder reranking with length-sorted batching."""
 
-from math import isfinite, log1p
+import os
+from math import isfinite, log1p, sqrt
 
 DEPTH = 16
 LEAD = 5
 PRIOR_WEIGHT = 0.5
+Z_ALPHA = 0.75
+
+L6 = "Xenova/ms-marco-MiniLM-L-6-v2"
+L12 = "Xenova/ms-marco-MiniLM-L-12-v2"
 
 
-def cross_model():
+def cross_model(name: str = L6, *, threads: int | None = None):
     from pathlib import Path
 
     from fastembed.rerank.cross_encoder import TextCrossEncoder
 
     cache = Path(".cache/rank")
-    cached = any(
-        cache.glob("models--Xenova--ms-marco-MiniLM-L-6-v2/snapshots/*/onnx/model.onnx")
+    info = next(
+        item
+        for item in TextCrossEncoder.list_supported_models()
+        if item["model"] == name
+    )
+    repo = info["sources"].get("hf")
+    cached = repo and any(
+        cache.glob(
+            f"models--{repo.replace('/', '--')}/snapshots/*/{info['model_file']}"
+        )
+    )
+    worker_threads = (
+        threads
+        if threads is not None
+        else (4 if name == L6 else min(8, os.cpu_count() or 4))
     )
     return TextCrossEncoder(
-        "Xenova/ms-marco-MiniLM-L-6-v2",
+        name,
         cache_dir=str(cache),
-        threads=4,
-        local_files_only=cached,
+        threads=worker_threads,
+        local_files_only=bool(cached),
     )
 
 
 def fused_order(logits):
     """Legacy reciprocal-rank fusion, retained for candidate selection and replay."""
     neural = sorted(range(len(logits)), key=logits.__getitem__, reverse=True)
-    # Equal reciprocal rank fusion over neural and first-stage order.
     ranks = {idx: i for i, idx in enumerate(neural)}
     return sorted(
         range(len(logits)),
@@ -37,12 +54,7 @@ def fused_order(logits):
 
 
 def search_order(logits):
-    """Use MiniLM score gaps to resolve the leading five, retaining hybrid evidence.
-
-    Input position is zero-based hybrid rank. The logarithmic penalty favors early
-    hybrid matches when neural scores are close. Preserve the fused order below
-    position five so neither top-five nor top-ten membership can change.
-    """
+    """Resolve the leading five fused ranks using score gaps and a hybrid prior."""
     if not all(map(isfinite, logits)):
         raise ValueError("Invalid cross-encoder output")
     order = fused_order(logits)
@@ -54,12 +66,51 @@ def search_order(logits):
     return order
 
 
-def rerank(model, question, docs, *, ordering=search_order):
+def _zscores(values: list[float]) -> list[float]:
+    n = len(values)
+    if n < 2:
+        return [0.0] * n
+    mu = sum(values) / n
+    var = sum((v - mu) ** 2 for v in values) / n
+    sd = sqrt(var)
+    if sd < 1e-12:
+        return [0.0] * n
+    return [(v - mu) / sd for v in values]
+
+
+def z_fusion_order(logits, *, alpha: float = Z_ALPHA):
+    """Combine z-normalized cross-encoder logits with z-normalized log hybrid rank.
+
+    Unlike rank-only RRF or frozen top-five ordering, this preserves cross-encoder
+    confidence gaps and lets strongly relevant candidates below rank 5 reach top-5
+    while still rewarding early hybrid agreement when logits are close.
+    """
+    if not all(map(isfinite, logits)):
+        raise ValueError("Invalid cross-encoder output")
+    if len(logits) < 2:
+        return list(range(len(logits)))
+    cross_z = _zscores(list(logits))
+    prior_z = _zscores([-log1p(i) for i in range(len(logits))])
+    blended = [
+        alpha * cz + (1.0 - alpha) * pz for cz, pz in zip(cross_z, prior_z, strict=True)
+    ]
+    return sorted(range(len(logits)), key=lambda i: (-blended[i], i))
+
+
+def rerank(model, question, docs, *, ordering=search_order, depth: int = DEPTH):
     """Return a new list without mutating documents or their source metadata."""
-    head = docs[:DEPTH]
+    if depth < 1:
+        raise ValueError("Reranking depth must be positive")
+    head = docs[:depth]
     if len(head) < 2:
         return list(docs)
-    logits = list(model.rerank(question, [d.page_content for d in head], batch_size=8))
-    if len(logits) != len(head) or not all(map(isfinite, logits)):
+    # Sort by text length to minimize padding during batched cross-encoder scoring.
+    s_order = sorted(range(len(head)), key=lambda i: (len(head[i].page_content), i))
+    sorted_texts = [head[i].page_content for i in s_order]
+    sorted_logits = list(model.rerank(question, sorted_texts, batch_size=8))
+    if len(sorted_logits) != len(head) or not all(map(isfinite, sorted_logits)):
         raise ValueError("Invalid cross-encoder output")
-    return [head[i] for i in ordering(logits)] + docs[DEPTH:]
+    logits = [0.0] * len(head)
+    for orig_idx, value in zip(s_order, sorted_logits, strict=True):
+        logits[orig_idx] = float(value)
+    return [head[i] for i in ordering(logits)] + docs[depth:]

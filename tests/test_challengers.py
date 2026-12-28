@@ -60,14 +60,50 @@ def test_neural_preserves_tail_and_provenance():
     from researchx.neural import rerank
 
     docs = [
-        SimpleNamespace(page_content=str(i), metadata={"page": i}) for i in range(20)
+        SimpleNamespace(page_content=str(i), metadata={"page": i}) for i in range(40)
     ]
-    model = SimpleNamespace(rerank=lambda q, texts, batch_size: [0, 4, 2, 1] + [0] * 12)
-    results = rerank(model, "query", docs)
+    model = SimpleNamespace(
+        rerank=lambda q, texts, batch_size: [0, 4, 2, 1] + [0] * (len(texts) - 4)
+    )
+    results = rerank(model, "query", docs, depth=32)
     assert results[0] is docs[1]
-    assert results[16:] == docs[16:]
-    assert sorted(d.metadata["page"] for d in results) == list(range(20))
-    for invalid in [[1], [float("nan")] * 16]:
+    assert results[32:] == docs[32:]
+    assert sorted(d.metadata["page"] for d in results) == list(range(40))
+    for invalid in [[1], [float("nan")] * 32]:
         model.rerank = lambda *args, values=invalid, **kwargs: values
         with pytest.raises(ValueError, match="Invalid cross-encoder"):
-            rerank(model, "query", docs)
+            rerank(model, "query", docs, depth=32)
+
+
+def test_z_fusion_allows_strong_candidate_promotion():
+    from researchx.neural import z_fusion_order
+
+    # Rank 7 (index 6) has a dramatically higher logit than ranks 0..5.
+    logits = [0.0, 0.2, 0.1, -0.5, -0.3, -0.4, 9.5, -1.0]
+    order = z_fusion_order(logits, alpha=0.75)
+    assert order[0] == 6
+    assert sorted(order) == list(range(len(logits)))
+    with pytest.raises(ValueError, match="Invalid cross-encoder"):
+        z_fusion_order([0.0, float("nan")])
+
+
+def test_rerank_length_sorting_preserves_mapping():
+    from researchx.neural import rerank
+
+    docs = [
+        SimpleNamespace(page_content="a" * 200, metadata={"id": "p", "page": 1}),
+        SimpleNamespace(page_content="short", metadata={"id": "p", "page": 2}),
+        SimpleNamespace(page_content="mid " * 15, metadata={"id": "p", "page": 3}),
+    ]
+    seen_texts = []
+
+    def fake_rerank(query, texts, batch_size):
+        seen_texts.extend(texts)
+        # Assign highest score strictly to "short" (page 2).
+        return [10.0 if t == "short" else 0.0 for t in texts]
+
+    model = SimpleNamespace(rerank=fake_rerank)
+    out = rerank(model, "q", docs)
+    assert seen_texts[0] == "short"
+    assert out[0].metadata["page"] == 2
+    assert {d.metadata["page"] for d in out} == {1, 2, 3}
