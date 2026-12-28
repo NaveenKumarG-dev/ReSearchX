@@ -39,10 +39,26 @@ class Library:
                 return self.papers[key]
             return self.add_pages(key, name, self.reader(data))
 
-    def add_pages(self, key: str, name: str, pages: list[str]) -> Paper:
+    def add_pages(
+        self,
+        key: str,
+        name: str,
+        pages: list[str],
+        *,
+        sections: list[str] | None = None,
+        detect_headings: bool = False,
+    ) -> Paper:
         with self.lock:
             return index_paper(
-                key, name, pages, self.papers, self.chunker, self.model, self.store
+                key,
+                name,
+                pages,
+                self.papers,
+                self.chunker,
+                self.model,
+                self.store,
+                sections=sections,
+                detect_headings=detect_headings,
             )
 
     def search(self, queries: list[str], scope: list[str], limit=10, balanced=False):

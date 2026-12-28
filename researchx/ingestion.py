@@ -10,6 +10,9 @@ def index_paper(
     chunker: Chunker,
     model: Embedder,
     store: Store,
+    *,
+    sections: list[str] | None = None,
+    detect_headings: bool = False,
 ) -> Paper:
     if key in papers:
         return papers[key]
@@ -17,11 +20,20 @@ def index_paper(
         raise LibraryError(
             "The library holds 20 papers. Start a new library to continue."
         )
-    chunks, skipped = chunker.split(pages)
+    if hasattr(chunker, "split_with_context"):
+        chunks, index_texts, skipped = chunker.split_with_context(
+            pages, sections=sections, detect_headings=detect_headings
+        )
+    else:
+        chunks, skipped = chunker.split(pages)
+        index_texts = [body for _, body in chunks]
     if any(p.name == name for p in papers.values()):
         name = f"{name} ({key[:8]})"
-    vectors = model.embed([body for _, body in chunks], batch_size=32)
-    store.insert(key, chunks, vectors)
+    vectors = model.embed(index_texts, batch_size=32)
+    if hasattr(store, "insert_contextual"):
+        store.insert_contextual(key, chunks, vectors, index_texts=index_texts)
+    else:
+        store.insert(key, chunks, vectors)
     paper = Paper(key, name, len(pages), skipped, len(chunks))
     papers[key] = paper
     return paper

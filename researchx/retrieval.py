@@ -8,7 +8,7 @@ from .reranking import Reranker
 class Retrieval:
     dense_weight: float = 1
     lexical_weight: float = 1
-    depth: int = 40
+    depth: int = 80
     constant: int = 20
     reranker: Reranker = field(default_factory=Reranker)
 

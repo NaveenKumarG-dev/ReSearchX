@@ -1,6 +1,5 @@
-"""SQLite adapter. Embedding dimensions are inferred on first successful write."""
+"""SQLite + scoped BM25 adapter. Embedding dimensions inferred on first write."""
 
-import re
 import sqlite3
 
 import numpy as np
@@ -8,29 +7,7 @@ import sqlite_vec
 from langchain_core.documents import Document
 
 from .domain import LibraryError
-
-STOP = frozenset(
-    [
-        "a",
-        "an",
-        "of",
-        "in",
-        "and",
-        "or",
-        "to",
-        "the",
-        "how",
-        "does",
-        "was",
-        "were",
-        "for",
-        "is",
-        "what",
-        "are",
-        "on",
-        "with",
-    ]
-)
+from .lexical import ScopedBM25
 
 
 def vector(values, dimension):
@@ -46,8 +23,9 @@ def vector(values, dimension):
 
 
 class SQLiteStore:
-    def __init__(self):
+    def __init__(self, *, bm25: ScopedBM25 | None = None):
         self.dimension = None
+        self.bm25 = bm25 if bm25 is not None else ScopedBM25()
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
         self.db.enable_load_extension(True)
         try:
@@ -57,21 +35,35 @@ class SQLiteStore:
         self.db.executescript("""
             CREATE TABLE passages(paper TEXT, page INTEGER, body TEXT, embedding BLOB);
             CREATE INDEX scope ON passages(paper);
-            CREATE VIRTUAL TABLE words USING fts5(body, tokenize='porter unicode61');
         """)
 
     def insert(self, key, chunks, vectors):
+        self.insert_contextual(key, chunks, vectors, index_texts=None)
+
+    def insert_contextual(self, key, chunks, vectors, *, index_texts):
+        if index_texts is not None and len(index_texts) != len(chunks):
+            raise ValueError("index_texts length must match chunks length")
         dimension = self.dimension
-        with self.db:
-            for (page, body), embedding in zip(chunks, vectors, strict=True):
-                blob = vector(embedding, dimension)
-                dimension = len(blob) // 4
-                row = self.db.execute(
-                    "INSERT INTO passages VALUES (?,?,?,?)", (key, page, body, blob)
-                ).lastrowid
-                self.db.execute(
-                    "INSERT INTO words(rowid,body) VALUES (?,?)", (row, body)
-                )
+        bm25_entries: list[tuple[int, str]] = []
+        staged = None
+        try:
+            with self.db:
+                for idx, ((page, body), embedding) in enumerate(
+                    zip(chunks, vectors, strict=True)
+                ):
+                    blob = vector(embedding, dimension)
+                    dimension = len(blob) // 4
+                    row = self.db.execute(
+                        "INSERT INTO passages VALUES (?,?,?,?)", (key, page, body, blob)
+                    ).lastrowid
+                    lex_body = index_texts[idx] if index_texts is not None else body
+                    bm25_entries.append((row, lex_body))
+                staged = self.bm25.stage(key, bm25_entries)
+                self.bm25.commit(staged)
+        except BaseException:
+            if staged is not None:
+                self.bm25.rollback(staged)
+            raise
         self.dimension = dimension
 
     def dense(self, scope, query, limit):
@@ -84,18 +76,7 @@ class SQLiteStore:
         return [row[0] for row in rows]
 
     def lexical(self, scope, query, limit):
-        terms = [w for w in re.findall(r"\w+", query.lower()) if w not in STOP]
-        match = " OR ".join(f'"{w}"' for w in dict.fromkeys(terms[:48]))
-        if not match:
-            return []
-        marks = ",".join("?" for _ in scope)
-        rows = self.db.execute(
-            f"""SELECT words.rowid FROM words JOIN passages p
-            ON words.rowid=p.rowid WHERE words MATCH ? AND p.paper IN ({marks})
-            ORDER BY rank LIMIT ?""",
-            (match, *scope, limit),
-        )
-        return [row[0] for row in rows]
+        return self.bm25.search(scope, query, limit)
 
     def fetch(self, ids):
         result = {}

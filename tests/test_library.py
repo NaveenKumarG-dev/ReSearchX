@@ -45,8 +45,8 @@ def test_atomic():
     lib.model.embed = lambda *args, **kw: iter([np.ones(384)])
     with pytest.raises(ValueError):
         lib.add("two.pdf", pdf("one", "two"))
-    for table in ("passages", "words"):
-        assert lib.store.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)
+    assert lib.store.db.execute("SELECT COUNT(*) FROM passages").fetchone() == (0,)
+    assert lib.store.dimension is None
     assert not lib.papers
 
 
