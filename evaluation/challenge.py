@@ -4,8 +4,7 @@ import json
 import re
 from time import perf_counter
 
-from researchx.library import Library, encoder
-
+from .frozen import original
 from .qasper import ROOT, load
 from .search import score
 
@@ -88,13 +87,13 @@ def record(p, case, task, method, docs, elapsed, group):
 def capture():
     OUT.mkdir(exist_ok=True, parents=True)
     papers = load(96)
-    model = encoder()
+    model = original().library.encoder()
     for group in range(0, len(papers), 4):
         path = OUT / f"batch-{group}.json"
         if path.exists():
             continue
         batch = papers[group : group + 4]
-        lib = Library(model)
+        lib = original().library.Library(model)
         for paper in batch:
             lib.add_pages(paper.id, paper.id, paper.pages)
         expected = (

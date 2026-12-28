@@ -9,11 +9,10 @@ from dotenv import load_dotenv
 from langchain_core.callbacks import get_usage_metadata_callback
 
 from researchx.generation import gemini, payload, writer_chain
-from researchx.library import Library, encoder
 from researchx.planning import TASKS, plan_search
-from researchx.verification import guard_percentages, verify
 
 from .challenge import OUT
+from .frozen import original
 from .judge import read
 from .qasper import load
 
@@ -36,7 +35,10 @@ def trial(model, names, query, docs, variant):
                 ],
             )
         )
-        result = guard_percentages(verify(model, docs, draft, names, None), names)
+        checks = original().verification
+        result = checks.guard_percentages(
+            checks.verify(model, docs, draft, names, None), names
+        )
     return {
         "answer": asdict(result),
         "usage": usage.usage_metadata,
@@ -49,13 +51,13 @@ def run():
     OUT.mkdir(parents=True, exist_ok=True)
     baseline = read("baseline")
     model = gemini()
-    embedding = encoder()
+    embedding = original().library.encoder()
     for n, paper in enumerate(load()[::3]):
         case = paper.cases[0]
         path = OUT / f"answers-{n}.json"
         if path.exists():
             continue
-        lib = Library(embedding)
+        lib = original().library.Library(embedding)
         try:
             key = lib.add_pages(paper.id, paper.id, paper.pages).id
             if n % 2 == 0:

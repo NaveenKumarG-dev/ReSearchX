@@ -4,23 +4,22 @@ import json
 from statistics import median
 from time import perf_counter
 
-from researchx.library import Library, encoder
-from researchx.neural import DEPTH, cross_model, fused_order, rerank, search_order
-
+from .frozen import original
 from .qasper import load
 from .trace_search import COUNT, RUN, save
 
 
 def run():
+    neural = original().neural
     papers = load(COUNT)
-    embedding = encoder()
-    ranker = cross_model()
+    embedding = original().library.encoder()
+    ranker = neural.cross_model()
     rows = []
     for group in (0, 48, 96):
         batch = papers[group : group + 4]
         trace = json.loads((RUN / f"trace-{group}.json").read_text())
         scores = json.loads((RUN / f"logits-{group}.json").read_text())
-        lib = Library(embedding)
+        lib = original().library.Library(embedding)
         for p in batch:
             lib.add_pages(p.id, p.id, p.pages)
         for p in batch:
@@ -33,7 +32,7 @@ def run():
                     for r in trace["rows"]
                     if r["qid"] == case.id and r["task"] == task
                 )
-                ids = row["ranking"][:DEPTH]
+                ids = row["ranking"][: neural.DEPTH]
                 logits = [scores[case.id][str(i)] for i in ids]
                 order = (
                     ("base", "current") if len(rows) % 4 < 2 else ("current", "base")
@@ -41,17 +40,17 @@ def run():
                 result = {"task": task, "qid": case.id}
                 for label in order:
                     started = perf_counter()
-                    docs = lib.search([case.query], scope, limit=DEPTH)
-                    actual = rerank(
+                    docs = lib.search([case.query], scope, limit=neural.DEPTH)
+                    actual = neural.rerank(
                         ranker,
                         case.query,
                         docs,
-                        **({"ordering": fused_order} if label == "base" else {}),
+                        **({"ordering": neural.fused_order} if label == "base" else {}),
                     )
                     result[label] = 1000 * (perf_counter() - started)
-                    expected = (fused_order if label == "base" else search_order)(
-                        logits
-                    )
+                    expected = (
+                        neural.fused_order if label == "base" else neural.search_order
+                    )(logits)
                     if [
                         [d.metadata["id"], d.metadata["page"], d.page_content]
                         for d in actual

@@ -3,9 +3,10 @@
 import json
 from time import perf_counter
 
-from researchx.neural import cross_model, fused_order
+from researchx.neural import fused_order
 
 from .challenge import OUT
+from .frozen import original
 from .qasper import load
 from .search import score
 
@@ -21,7 +22,7 @@ def order(logits, fuse=False):
 def run():
     papers = load(96)
     cases = {case.id: case for paper in papers for case in paper.cases}
-    model = cross_model()
+    model = original().neural.cross_model()
     for i in range(0, len(papers), 4):
         path = OUT / f"rerank-{i}.json"
         if path.exists():

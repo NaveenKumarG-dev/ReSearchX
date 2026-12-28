@@ -5,18 +5,18 @@ import json
 from dotenv import load_dotenv
 
 from researchx.generation import gemini
-from researchx.library import Library, encoder
-from researchx.neural import cross_model, fused_order, rerank
 
 from .challenge import OUT
+from .frozen import original
 from .grounding import trial
 from .qasper import load
 
 
 def run():
+    neural = original().neural
     load_dotenv()
-    embedding = encoder()
-    ranker = cross_model()
+    embedding = original().library.encoder()
+    ranker = neural.cross_model()
     model = gemini()
     for n, paper in enumerate(load()[::3]):
         path = OUT / f"ranked-{n}.json"
@@ -24,14 +24,16 @@ def run():
             continue
         row = json.loads((OUT / f"answers-{n}.json").read_text())
         case = paper.cases[0]
-        lib = Library(embedding)
+        lib = original().library.Library(embedding)
         try:
             lib.add_pages(paper.id, paper.id, paper.pages)
             docs = lib.search(row["queries"], [paper.id], limit=16, balanced=True)
             if [d.metadata["page"] for d in docs[:14]] != row["pages"]:
                 raise ValueError("Different plan")
             # This historical Ask experiment predates the Search-only score adjustment.
-            ranked = rerank(ranker, case.query, docs, ordering=fused_order)[:14]
+            ranked = neural.rerank(
+                ranker, case.query, docs, ordering=neural.fused_order
+            )[:14]
             baseline = row["arms"]["baseline"]
             # Avoid regenerating identical inputs.
             changed = ranked != docs[:14]

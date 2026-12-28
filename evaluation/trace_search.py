@@ -3,10 +3,7 @@
 import json
 from time import perf_counter
 
-from researchx.embeddings import encoder
-from researchx.library import Library
-from researchx.neural import cross_model
-
+from .frozen import original
 from .qasper import ROOT, load
 
 RUN = ROOT / "diagnosis-v1"
@@ -21,7 +18,7 @@ def save(path, data):
 
 
 def capture(papers, start, model):
-    lib = Library(model)
+    lib = original().library.Library(model)
     group = papers[start : start + 4]
     for paper in group:
         lib.add_pages(paper.id, paper.id, paper.pages)
@@ -64,8 +61,8 @@ def run():
     RUN.mkdir(parents=True, exist_ok=True)
     papers = load(COUNT)
     queries = {c.id: c.query for p in papers for c in p.cases}
-    model = encoder()
-    ranker = cross_model()
+    model = original().library.encoder()
+    ranker = original().neural.cross_model()
     for start in range(0, COUNT, 4):
         path = RUN / f"trace-{start}.json"
         if not path.exists():

@@ -10,7 +10,7 @@ from researchx.verification import percentages_supported
 
 from .judge import digest, items, read
 from .qasper import ROOT, SEED, load
-from .search import INDEXES
+from .search import historical_indexes
 
 
 def interval(rows, ref, key="ndcg10"):
@@ -32,7 +32,7 @@ def interval(rows, ref, key="ndcg10"):
 def retrieval(papers):
     by_method = {}
     costs = {}
-    for index, (model, chunker, strategies) in INDEXES.items():
+    for index, (model, chunker, strategies) in historical_indexes().items():
         records = []
         for i in range(0, len(papers), 4):
             record = json.loads((ROOT / f"search-{index}-{i}.json").read_text())

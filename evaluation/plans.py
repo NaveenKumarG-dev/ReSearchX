@@ -3,10 +3,9 @@
 import json
 from statistics import mean
 
-from researchx.library import Library, encoder
-
 from .challenge import OUT
-from .cross import cross_model, order
+from .cross import order
+from .frozen import original
 from .metrics import metrics
 from .qasper import load
 
@@ -21,8 +20,8 @@ def measure(docs, case):
 
 
 def run():
-    model = encoder()
-    ranker = cross_model()
+    model = original().library.encoder()
+    ranker = original().neural.cross_model()
     records = []
     for n, paper in enumerate(load()[::3]):
         trace = OUT / f"answers-{n}.json"
@@ -32,7 +31,7 @@ def run():
         row = json.loads(trace.read_text())
         case = paper.cases[0]
         if not path.exists():
-            lib = Library(model)
+            lib = original().library.Library(model)
             lib.add_pages(paper.id, paper.id, paper.pages)
             plan = row["queries"]
             scores = {}

@@ -9,9 +9,7 @@ from time import perf_counter
 from dotenv import load_dotenv
 from langchain_core.callbacks import get_usage_metadata_callback
 
-from researchx.assistant import analyze
-from researchx.library import Library, encoder
-
+from .frozen import original
 from .qasper import ROOT, load
 
 
@@ -38,12 +36,12 @@ def run(profile):
         if path.exists()
         else set()
     )
-    model = encoder()
+    model = original().library.encoder()
     for paper in sample:
         case = paper.cases[0]
         if case.id in done:
             continue
-        lib = Library(model)
+        lib = original().library.Library(model)
         key = lib.add_pages(paper.id, paper.id, paper.pages).id
         trace = Trace(lib)
         options = {"context_limit": 6} if profile == "compact" else {}
@@ -51,7 +49,7 @@ def run(profile):
         try:
             with get_usage_metadata_callback() as usage:
                 # Preserve the original two review stages for paired replay.
-                answer = analyze(
+                answer = original().assistant.analyze(
                     trace,
                     [key],
                     "Ask",

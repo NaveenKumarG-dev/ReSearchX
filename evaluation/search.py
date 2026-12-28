@@ -4,29 +4,31 @@ import json
 from dataclasses import asdict
 from time import perf_counter
 
-from researchx.chunking import Chunker
-from researchx.embeddings import BGE, MINILM, encoder
-from researchx.library import Library
-from researchx.reranking import Reranker
-from researchx.retrieval import Retrieval
-
+from .frozen import original
 from .metrics import metrics
 from .qasper import ROOT, load
 
-STRATEGIES = {
-    "baseline": Retrieval(),
-    "dense": Retrieval(lexical_weight=0),
-    "bm25": Retrieval(dense_weight=0),
-    "dense2": Retrieval(dense_weight=2),
-    "phrase": Retrieval(reranker=Reranker(phrase_weight=2)),
-    "no_penalty": Retrieval(reranker=Reranker(repeat=1)),
-}
-INDEXES = {
-    "base": (BGE, Chunker(), STRATEGIES),
-    "mini": (MINILM, Chunker(), {"mini": Retrieval()}),
-    "short": (BGE, Chunker(520, 80), {"short": Retrieval()}),
-    "disjoint": (BGE, Chunker(520, 0), {"disjoint": Retrieval()}),
-}
+
+def historical_indexes():
+    baseline = original()
+    Chunker = baseline.chunking.Chunker
+    Retrieval = baseline.retrieval.Retrieval
+    Reranker = baseline.reranking.Reranker
+    BGE, MINILM = baseline.embeddings.BGE, baseline.embeddings.MINILM
+    strategies = {
+        "baseline": Retrieval(),
+        "dense": Retrieval(lexical_weight=0),
+        "bm25": Retrieval(dense_weight=0),
+        "dense2": Retrieval(dense_weight=2),
+        "phrase": Retrieval(reranker=Reranker(phrase_weight=2)),
+        "no_penalty": Retrieval(reranker=Reranker(repeat=1)),
+    }
+    return {
+        "base": (BGE, Chunker(), strategies),
+        "mini": (MINILM, Chunker(), {"mini": Retrieval()}),
+        "short": (BGE, Chunker(520, 80), {"short": Retrieval()}),
+        "disjoint": (BGE, Chunker(520, 0), {"disjoint": Retrieval()}),
+    }
 
 
 def score(row, case):
@@ -55,13 +57,13 @@ def measure(lib, paper, case, scope, task, name):
 
 def run():
     papers = load()
-    for index, (name, chunker, strategies) in INDEXES.items():
-        model = encoder(name)
+    for index, (name, chunker, strategies) in historical_indexes().items():
+        model = original().library.encoder(name)
         for i in range(0, len(papers), 4):
             path = ROOT / f"search-{index}-{i}.json"
             if path.exists():
                 continue
-            lib = Library(model, chunker=chunker)
+            lib = original().library.Library(model, chunker=chunker)
             batch = papers[i : i + 4]
             start = perf_counter()
             for paper in batch:
