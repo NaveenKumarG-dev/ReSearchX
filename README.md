@@ -4,7 +4,7 @@ ResearchX is a local Streamlit workspace for investigating academic PDFs. Search
 
 ## Quick start
 
-Use Python 3.12 and [uv](https://docs.astral.sh/uv/). The project also accepts Python 3.13. SQLite must support FTS5 and loading extensions. Windows x64 with Python 3.12 is tested.
+Use Python 3.12 and [uv](https://docs.astral.sh/uv/). The project also accepts Python 3.13. SQLite must support loading extensions. Historical evaluations also need FTS5. Windows x64 with Python 3.12 is tested.
 
 ```sh
 uv sync --locked
@@ -20,7 +20,7 @@ Open [the reading room](http://127.0.0.1:8501). Add PDFs in the sidebar and choo
 
 ## Working with papers
 
-- **Search** ranks passages locally using semantic similarity and keyword relevance, then combines that order with a MiniLM cross-encoder over the top 16 chunks. A final step uses score differences to order the leading five while retaining exactly the same evidence set. Uncheck **Rerank with MiniLM** to skip the extra download and roughly 0.5 seconds of scoring. The first reranked search downloads model weights to `.cache/rank`. If scoring fails the app displays the hybrid results with a warning. Try exact dataset names or paraphrases. Results are candidates, even when the query has no clear answer.
+- **Search** combines semantic and keyword matches locally. MiniLM-L6 reranks the first 16 candidates. For a single paper, MiniLM-L12 can score 32 at additional cost. Select **Hybrid only** for faster results without a cross-encoder. The first use of each reranker downloads its weights to `.cache/rank`. A failed reranker falls back to hybrid results with a warning. Even a high-ranking passage can be unrelated to the answer.
 - **Ask** combines selected papers. Try “Which studies used independent test sets?” followed by “How did those studies measure error?”
 - **Summarize** covers objectives, approach, evaluation, results and limitations. Optionally specify a focus.
 - **Compare** examines methods, architecture, data and findings across at least two papers. Ask about comparability before interpreting score differences.
@@ -36,21 +36,21 @@ The application keeps its existing ResearchX package name. The Streamlit entry p
 | --- | --- |
 | `domain.py`, `library.py` | Domain records and protocols, session locking and the public add/search/close API |
 | `pdf.py`, `chunking.py`, `ingestion.py` | Parse PDFs, split pages, validate imports and publish metadata after transactional indexing |
-| `embeddings.py`, `storage.py` | FastEmbed factory and SQLite vector/FTS adapter. Infer vector dimensions on first write |
+| `embeddings.py`, `storage.py`, `lexical.py` | Prefixed FastEmbed queries, SQLite vectors and a session-local scoped BM25 index |
 | `retrieval.py`, `reranking.py`, `neural.py` | Candidate selection and weighted rank fusion, then diversity, phrase boosts and scope balancing |
 | `assistant.py`, `planning.py` | LangChain orchestration, history resolution, complementary searches and context budgets |
 | `generation.py`, `schemas.py`, `verification.py` | Gemini provider, structured models, citation resolution, claim review and percentage checks |
 | `ui/sidebar.py`, `ui/results.py`, root `app.py` | Import controls, evidence views and notes export, workspace state and requests |
 | Root `evaluation/` | QASPER reader, search experiments, live trials, judge, paired statistics and charts |
 
-1. SHA-256 identifies duplicate files. Each page is split independently into passages of up to 1,050 characters with a target overlap of 160. A transaction writes 384-dimensional BGE-small-en-v1.5 vectors and FTS5 entries together.
+1. SHA-256 identifies duplicate files. Each page is split independently into passages of up to 1,050 characters with a target overlap of 160. The library publishes 384-dimensional BGE-small-en-v1.5 vectors and term postings together. Failed writes roll back both indexes.
 2. Gemini resolves follow-ups into standalone questions and generates up to three complementary searches. Other analysis modes add queries for methodology, evaluation and limitations.
-3. SQLite with sqlite-vec computes exact cosine distance over scoped vectors. FTS5 ranks matching terms by BM25. Reciprocal rank fusion combines the top 40 results per channel with a rank constant of 20. Analysis prioritizes each query’s leading match per paper, discounts redundant pages and interleaves papers within a 14–40 passage budget.
-4. Gemini returns structured findings and passage IDs. The application rejects missing or invalid IDs and requires contiguous quotes from whitespace-normalized text. It derives filenames and page numbers from local metadata. A separate Gemini pass checks claims against the quotes. A final check suppresses explicit percentage claims missing from cited quotes. Rejected findings are withheld and missing coverage is shown.
+3. SQLite with sqlite-vec computes exact cosine distance over scoped vectors. BM25 computes term statistics on the selected papers, preserving technical compounds and stemming English words. Reciprocal rank fusion combines the top 80 results per channel with a rank constant of 20. Analysis prioritizes each query’s leading match per paper, discounts redundant pages and interleaves papers within a 14–40 passage budget.
+4. Gemini returns structured findings and passage IDs. The application rejects missing or invalid IDs and requires contiguous quotes from normalized passage text. Typographic variants map back to the stored substring. PDF ligatures, whitespace and line breaks may differ from the original. It derives filenames and page numbers from local metadata. A separate Gemini pass checks claims against the quotes. A final check suppresses explicit percentage claims missing from cited quotes. Rejected findings are withheld and missing coverage is shown.
 
 ### Extension points
 
-Pass a reader, chunker, embedding model, store or retriever to `Library`. A reader returns ordered page strings. `add_pages` bypasses PDF decoding for already parsed text. Implement the `Embedder` and `Store` protocols for replacement adapters, preserving atomic writes and scoped queries. Rebuild the library when changing embedding models, even when dimensions match. Inject a LangChain chat model supporting JSON-schema structured output into `analyze(model=...)`. Its optional `context_limit` must allow at least one passage per selected paper.
+Pass a reader, chunker, embedding model, store or retriever to `Library`. A reader returns ordered page strings. `add_pages` bypasses PDF decoding for already parsed text. Supply `sections=` with one heading per page, or explicitly opt in to heuristic `detect_headings=True`. Prefixes affect embedding and the built-in lexical index only. Automatic heading detection is disabled on PDF uploads. Implement the `Embedder` and `Store` protocols for replacement adapters, preserving atomic writes and scoped queries. Rebuild the library when changing embedding models, even when dimensions match. Inject a LangChain chat model supporting JSON-schema structured output into `analyze(model=...)`. Its optional `context_limit` must allow at least one passage per selected paper.
 
 ```python
 from researchx.chunking import Chunker
@@ -94,7 +94,22 @@ Remove-Item Env:RUN_LIVE
 
 ## Benchmark
 
-See the [retrieval root cause analysis](RETRIEVAL_RCA.md) for the current Search comparison and the [reranking and faithfulness follow-up](RERANKING.md) for the preceding baseline. Read the [evaluation report](EVALUATION.md) for measured results, confidence intervals, scoring rules and limitations. The benchmark uses [AI2 QASPER](https://huggingface.co/datasets/allenai/qasper) v0.3 by Dasigi et al. (2021), listed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [paper](https://aclanthology.org/2021.naacl-main.365/). The [original train/dev tarball](https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz) is downloaded on demand and verified against the SHA-256 pinned in the loader. Only the development JSON is read. It maps arXiv IDs to sections and paragraphs, questions, answers and evidence strings. The loader preserves IDs and derives one-based paragraph judgments by whitespace-normalized exact matching across answerable annotations.
+Read the [paired Search and Gemini Ask results](RELIABILITY_IMPROVEMENTS.md) for the current comparison. Run from a Git clone containing commit `815ccc1`. The evaluation imports its original package from a temporary Git archive without changing your checkout. Normal app usage does not require Git history.
+
+```sh
+uv run --locked python -m evaluation.comparison
+uv run --locked python -m evaluation.compare_scores
+# Optional live generation and blind grading on 16 public QASPER questions. Uses Gemini quota.
+uv run --locked python -m evaluation.faithfulness --live
+# Offline verification and summary of saved answers
+uv run --locked python -m evaluation.faithfulness
+```
+
+Outputs stay in ignored `data/comparison/` and `data/ask-comparison/`. Use matching `--output` paths for new runs and scoring. Search supports matching `--start` and `--stop` multiples of four. Use `--live --resume` only for interrupted Ask runs on the same revision and model settings.
+
+### Historical benchmarks
+
+See the [retrieval root cause analysis](RETRIEVAL_RCA.md) for the earlier Search comparison and the [reranking and faithfulness follow-up](RERANKING.md) for the preceding baseline. Read the [evaluation report](EVALUATION.md) for measured results, confidence intervals, scoring rules and limitations. The benchmark uses [AI2 QASPER](https://huggingface.co/datasets/allenai/qasper) v0.3 by Dasigi et al. (2021), listed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [paper](https://aclanthology.org/2021.naacl-main.365/). The [original train/dev tarball](https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz) is downloaded on demand and verified against the SHA-256 pinned in the loader. Only the development JSON is read. It maps arXiv IDs to sections and paragraphs, questions, answers and evidence strings. The loader preserves IDs and derives one-based paragraph judgments by whitespace-normalized exact matching across answerable annotations.
 
 Run from the repository root after syncing dependencies. No key is needed for the search sweep. The first run needs network access for the archive and two embedding snapshots. Expect several minutes on CPU. Local data, response traces and charts stay in ignored `data/`. A fresh checkout has no results. For a clean rerun use a new working directory or archive your previous `data/` folder first. Existing batches and completed live questions are resumed, so avoid mixing experiments from different revisions or model settings.
 
