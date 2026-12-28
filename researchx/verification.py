@@ -5,10 +5,80 @@ from decimal import Decimal
 
 from .generation import payload, structured
 from .schemas import Answer, Citation, Finding, Review
+from .typography import PDF_TRANSLATION
 
 PERCENT = re.compile(
     r"(?<![\w.])([+\-−]?\d+(?:\.\d+)?)\s*(?:%|percent\b|per cent\b)", re.IGNORECASE
 )
+
+_CHAR_MAP = (
+    str.maketrans(
+        {
+            "\u2018": "'",
+            "\u2019": "'",
+            "\u201a": "'",
+            "\u201b": "'",
+            "\u201c": '"',
+            "\u201d": '"',
+            "\u201e": '"',
+            "\u201f": '"',
+            "\u2010": "-",
+            "\u2011": "-",
+            "\u2012": "-",
+            "\u2013": "-",
+            "\u2014": "-",
+            "\u2212": "-",
+        }
+    )
+    | PDF_TRANSLATION
+)
+
+
+def _normalize_with_map(text: str) -> tuple[str, list[int]]:
+    """Normalize typographic punctuation/ligatures/whitespace, mapping back to source indices."""
+    chars: list[str] = []
+    indices: list[int] = []
+    prev_space = True
+    for idx, ch in enumerate(text):
+        mapped = ch.translate(_CHAR_MAP)
+        if not mapped:
+            continue
+        if mapped.isspace():
+            if not prev_space:
+                chars.append(" ")
+                indices.append(idx)
+                prev_space = True
+            continue
+        chars.extend(mapped)
+        indices.extend([idx] * len(mapped))
+        prev_space = False
+    if chars and chars[-1] == " ":
+        chars.pop()
+        indices.pop()
+    return "".join(chars), indices
+
+
+def resolve_quote(raw_quote: str, passage: str) -> str | None:
+    """Match a quote after Unicode/whitespace normalization, returning verbatim source text."""
+    clean_quote = " ".join(raw_quote.split())
+    if len(clean_quote) < 12:
+        return None
+    if clean_quote in passage:
+        return clean_quote
+    norm_quote, _ = _normalize_with_map(clean_quote)
+    if len(norm_quote) < 12:
+        return None
+    norm_passage, index_map = _normalize_with_map(passage)
+    pos = norm_passage.find(norm_quote)
+    if pos == -1:
+        return None
+    start = index_map[pos]
+    end = index_map[pos + len(norm_quote) - 1] + 1
+    verbatim = passage[start:end].strip()
+    # A substring starting halfway through a ligature cannot be cited exactly.
+    if len(verbatim) < 12 or _normalize_with_map(verbatim)[0] != norm_quote:
+        return None
+    return verbatim
 
 
 def percentages_supported(statement: str, quotes: list[str]) -> bool:
@@ -42,8 +112,8 @@ def resolve(claim, docs):
         if not 1 <= item.source <= len(docs):
             return None
         doc = docs[item.source - 1]
-        quote = " ".join(item.quote.split())
-        if len(quote) < 12 or quote not in doc.page_content:
+        quote = resolve_quote(item.quote, doc.page_content)
+        if quote is None:
             return None
         citations.append(
             Citation(
