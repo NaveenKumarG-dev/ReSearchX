@@ -11,6 +11,7 @@ interface ComposerProps {
   config: PublicConfigResponse;
   scopeCount: number;
   scopeIssue: string | null;
+  isScopeSyncing?: boolean;
   isBusy: boolean;
   elapsedSeconds: number;
   onQuestionChange: (value: string) => void;
@@ -34,6 +35,7 @@ export function Composer({
   config,
   scopeCount,
   scopeIssue,
+  isScopeSyncing = false,
   isBusy,
   elapsedSeconds,
   onQuestionChange,
@@ -51,7 +53,7 @@ export function Composer({
   const charRatio = question.length / maxChars;
   const requiresText = mode === 'Search' || mode === 'Ask';
   const submitDisabled =
-    isBusy || scopeCount === 0 || Boolean(scopeIssue);
+    isBusy || isScopeSyncing || scopeCount === 0 || Boolean(scopeIssue);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -174,6 +176,13 @@ export function Composer({
           <span>{MODE_ACTIONS[mode]}</span>
         </button>
 
+        {isScopeSyncing && !isBusy ? (
+          <div className="busy-bar" role="status" aria-live="polite">
+            <span className="spinner" aria-hidden="true" />
+            <span className="busy-label">Updating scope…</span>
+          </div>
+        ) : null}
+
         {isBusy ? (
           <div className="busy-bar" role="status" aria-live="polite">
             <span className="spinner" aria-hidden="true" />
@@ -186,7 +195,7 @@ export function Composer({
               onClick={onCancel}
             >
               <IconX width={14} height={14} />
-              <span>Cancel</span>
+              <span>Stop waiting</span>
             </button>
           </div>
         ) : null}

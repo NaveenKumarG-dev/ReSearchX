@@ -338,9 +338,315 @@ describe('App integration', () => {
     await user.type(screen.getByPlaceholderText(/Search for a concept/i), 'bias');
     await user.click(screen.getByRole('button', { name: 'Search passages' }));
 
-    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+    const cancelBtn = await screen.findByRole('button', { name: 'Stop waiting' });
     await user.click(cancelBtn);
-    expect(await screen.findByText('Request cancelled.')).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Stopped waiting for results\./i),
+    ).toBeInTheDocument();
+    expect(client.listTurns).toHaveBeenCalled();
+  });
+
+  it('serializes and coalesces rapid scope toggles so final user selection wins server-side', async () => {
+    const user = userEvent.setup();
+    let serverScope = ['p-atlas', 'p-beacon'];
+    const calls: Array<{ ids: string[]; resolve: () => void }> = [];
+
+    const setScope = vi.fn().mockImplementation(
+      (_sid: string, paperIds: string[]) =>
+        new Promise((resolve) => {
+          calls.push({
+            ids: [...paperIds],
+            resolve: () => {
+              serverScope = [...paperIds];
+              resolve({ selected_scope: [...paperIds], turns_cleared: true });
+            },
+          });
+        }),
+    );
+
+    const client = createMockClient({
+      getSession: vi.fn().mockResolvedValue({
+        session_id: '11111111-1111-1111-1111-111111111111',
+        created_at: '2026-12-29T00:00:00Z',
+        expires_at: '2026-12-29T01:00:00Z',
+        paper_count: 2,
+        selected_scope: ['p-atlas', 'p-beacon'],
+        turn_count: 1,
+      }),
+      listPapers: vi.fn().mockResolvedValue({
+        papers: [PAPER_ATLAS, PAPER_BEACON],
+        selected_scope: ['p-atlas', 'p-beacon'],
+      }),
+      listTurns: vi.fn().mockResolvedValue({
+        turns: [{ mode: 'Search', question: 'old', results: [] }],
+      }),
+      setScope,
+    });
+    window.sessionStorage.setItem(
+      'researchx.session_id',
+      '11111111-1111-1111-1111-111111111111',
+    );
+
+    render(<App client={client} />);
+    await screen.findByText('2 of 2 selected');
+
+    const scopeGroup = screen.getByRole('group', { name: /Select papers/i });
+    const atlasBox = within(scopeGroup).getByLabelText(/Atlas\.pdf/i);
+    const beaconBox = within(scopeGroup).getByLabelText(/Beacon\.pdf/i);
+
+    // Rapid sequence while first PUT is pending:
+    // 1. Uncheck Beacon -> [Atlas] (starts PUT #1)
+    await user.click(beaconBox);
+    // 2. Uncheck Atlas -> [] (coalesced while PUT #1 in flight)
+    await user.click(atlasBox);
+    // 3. Re-check Beacon -> [Beacon] (coalesced; replaces [])
+    await user.click(beaconBox);
+
+    // Strictly ONE PUT in flight — no overlapping HTTP requests.
+    expect(calls).toHaveLength(1);
+    expect(calls[0].ids).toEqual(['p-atlas']);
+    // Dependent submit action is disabled while scope sync is pending.
+    expect(screen.getByRole('button', { name: 'Ask Gemini' })).toBeDisabled();
+    expect(screen.getByText(/Updating scope…/i)).toBeInTheDocument();
+
+    // Resolve PUT #1 ([Atlas]). Intermediate [] must be skipped; only final [Beacon] sent next.
+    calls[0].resolve();
+    await waitFor(() => {
+      expect(calls).toHaveLength(2);
+    });
+    expect(calls[1].ids).toEqual(['p-beacon']);
+
+    // Resolve PUT #2 ([Beacon]). Server and UI must converge on [Beacon], turns cleared.
+    calls[1].resolve();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Ask Gemini' })).toBeEnabled();
+    });
+    expect(serverScope).toEqual(['p-beacon']);
+    expect(beaconBox).toBeChecked();
+    expect(atlasBox).not.toBeChecked();
+    expect(screen.queryByRole('heading', { name: /Evidence & history/i })).not.toBeInTheDocument();
+  });
+
+  it('reverts optimistic scope back to server-confirmed value when PUT /scope fails', async () => {
+    const user = userEvent.setup();
+    const client = createMockClient({
+      getSession: vi.fn().mockResolvedValue({
+        session_id: '11111111-1111-1111-1111-111111111111',
+        created_at: '2026-12-29T00:00:00Z',
+        expires_at: '2026-12-29T01:00:00Z',
+        paper_count: 2,
+        selected_scope: ['p-atlas', 'p-beacon'],
+        turn_count: 0,
+      }),
+      listPapers: vi.fn().mockResolvedValue({
+        papers: [PAPER_ATLAS, PAPER_BEACON],
+        selected_scope: ['p-atlas', 'p-beacon'],
+      }),
+      setScope: vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError(500, 'INTERNAL_ERROR', 'Scope update failed.')),
+    });
+    window.sessionStorage.setItem(
+      'researchx.session_id',
+      '11111111-1111-1111-1111-111111111111',
+    );
+
+    render(<App client={client} />);
+    await screen.findByText('2 of 2 selected');
+
+    const scopeGroup = screen.getByRole('group', { name: /Select papers/i });
+    const beaconBox = within(scopeGroup).getByLabelText(/Beacon\.pdf/i);
+    await user.click(beaconBox);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Scope update failed.');
+    expect(beaconBox).toBeChecked();
+    expect(screen.getByText('2 of 2 selected')).toBeInTheDocument();
+  });
+
+  it('reconciles persisted turn after user stops waiting for an in-flight search', async () => {
+    const user = userEvent.setup();
+    const listTurns = vi
+      .fn()
+      .mockResolvedValueOnce({ turns: [] })
+      .mockResolvedValueOnce({
+        turns: [
+          {
+            mode: 'Search',
+            question: 'bias',
+            results: [
+              {
+                paper_id: 'p-atlas',
+                name: 'Atlas.pdf',
+                page: 1,
+                text: 'Persisted after client stopped waiting.',
+              },
+            ],
+          },
+        ],
+      });
+    const search = vi.fn().mockImplementation(
+      (_sid: string, _payload: unknown, signal?: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new ApiError(0, 'ABORTED', 'Request cancelled.', null, true));
+          });
+        }),
+    );
+
+    const client = createMockClient({
+      getSession: vi.fn().mockResolvedValue({
+        session_id: '11111111-1111-1111-1111-111111111111',
+        created_at: '2026-12-29T00:00:00Z',
+        expires_at: '2026-12-29T01:00:00Z',
+        paper_count: 1,
+        selected_scope: ['p-atlas'],
+        turn_count: 0,
+      }),
+      listPapers: vi.fn().mockResolvedValue({
+        papers: [PAPER_ATLAS],
+        selected_scope: ['p-atlas'],
+      }),
+      listTurns,
+      search,
+    });
+    window.sessionStorage.setItem(
+      'researchx.session_id',
+      '11111111-1111-1111-1111-111111111111',
+    );
+
+    render(<App client={client} />);
+    await user.click(await screen.findByRole('tab', { name: 'Search' }));
+    await user.type(screen.getByPlaceholderText(/Search for a concept/i), 'bias');
+    await user.click(screen.getByRole('button', { name: 'Search passages' }));
+
+    await user.click(await screen.findByRole('button', { name: 'Stop waiting' }));
+    expect(
+      await screen.findByText(/A completed turn was already saved on the server/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Persisted after client stopped waiting.'),
+    ).toBeInTheDocument();
+  });
+
+  it('reconciles papers and turns after upload timeout or stop waiting', async () => {
+    const user = userEvent.setup();
+    const listPapers = vi
+      .fn()
+      .mockResolvedValue({ papers: [PAPER_ATLAS], selected_scope: ['p-atlas'] });
+    const listTurns = vi.fn().mockResolvedValue({ turns: [] });
+    const uploadPapers = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(504, 'CLIENT_TIMEOUT', 'The upload timed out.'),
+      );
+
+    const client = createMockClient({ listPapers, listTurns, uploadPapers });
+    render(<App client={client} />);
+    await screen.findByText('Start with your papers');
+
+    const input = document.getElementById('pdf-upload-input') as HTMLInputElement;
+    await user.upload(
+      input,
+      new File(['%PDF-1.4 atlas'], 'Atlas.pdf', { type: 'application/pdf' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Index papers' }));
+
+    expect(
+      await screen.findByText(/The backend finished indexing 1 new paper/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Library · 1')).toBeInTheDocument();
+    expect(screen.getByText('1 of 1 selected')).toBeInTheDocument();
+  });
+
+  it('reconciles persisted turn after a query client timeout', async () => {
+    const user = userEvent.setup();
+    const listTurns = vi
+      .fn()
+      .mockResolvedValueOnce({ turns: [] })
+      .mockResolvedValueOnce({
+        turns: [
+          {
+            mode: 'Search',
+            question: 'timeout query',
+            results: [
+              {
+                paper_id: 'p-atlas',
+                name: 'Atlas.pdf',
+                page: 1,
+                text: 'Recovered turn after browser timeout.',
+              },
+            ],
+          },
+        ],
+      });
+    const client = createMockClient({
+      getSession: vi.fn().mockResolvedValue({
+        session_id: '11111111-1111-1111-1111-111111111111',
+        created_at: '2026-12-29T00:00:00Z',
+        expires_at: '2026-12-29T01:00:00Z',
+        paper_count: 1,
+        selected_scope: ['p-atlas'],
+        turn_count: 0,
+      }),
+      listPapers: vi.fn().mockResolvedValue({
+        papers: [PAPER_ATLAS],
+        selected_scope: ['p-atlas'],
+      }),
+      listTurns,
+      search: vi
+        .fn()
+        .mockRejectedValueOnce(
+          new ApiError(504, 'CLIENT_TIMEOUT', 'The backend request timed out.'),
+        ),
+    });
+    window.sessionStorage.setItem(
+      'researchx.session_id',
+      '11111111-1111-1111-1111-111111111111',
+    );
+
+    render(<App client={client} />);
+    await user.click(await screen.findByRole('tab', { name: 'Search' }));
+    await user.type(screen.getByPlaceholderText(/Search for a concept/i), 'timeout query');
+    await user.click(screen.getByRole('button', { name: 'Search passages' }));
+
+    expect(
+      await screen.findByText(/timed out in the browser.*already saved on the server/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Recovered turn after browser timeout.')).toBeInTheDocument();
+  });
+
+  it('reconciles indexed papers when user stops waiting during upload', async () => {
+    const user = userEvent.setup();
+    const listPapers = vi
+      .fn()
+      .mockResolvedValue({ papers: [PAPER_ATLAS], selected_scope: ['p-atlas'] });
+    const listTurns = vi.fn().mockResolvedValue({ turns: [] });
+    const uploadPapers = vi.fn().mockImplementation(
+      (_sid: string, _files: File[], opts?: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => {
+            reject(new ApiError(0, 'ABORTED', 'Upload cancelled.', null, true));
+          });
+        }),
+    );
+
+    const client = createMockClient({ listPapers, listTurns, uploadPapers });
+    render(<App client={client} />);
+    await screen.findByText('Start with your papers');
+
+    const input = document.getElementById('pdf-upload-input') as HTMLInputElement;
+    await user.upload(
+      input,
+      new File(['%PDF-1.4 atlas'], 'Atlas.pdf', { type: 'application/pdf' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Index papers' }));
+
+    await user.click(await screen.findByRole('button', { name: 'Stop waiting' }));
+    expect(
+      await screen.findByText(/Stopped waiting for upload\. The backend finished indexing 1 new paper/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Library · 1')).toBeInTheDocument();
+    expect(screen.getByText('1 of 1 selected')).toBeInTheDocument();
   });
 
   it('discards non-persisted stale responses with a clear notice', async () => {

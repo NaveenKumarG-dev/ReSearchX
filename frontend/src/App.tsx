@@ -67,21 +67,57 @@ export function App({ client = apiClient }: AppProps) {
 
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
+  const [isScopeSyncing, setIsScopeSyncing] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const initStartedRef = useRef(false);
+  const activeSessionIdRef = useRef<string | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const queryAbortRef = useRef<AbortController | null>(null);
-  const scopeSeqRef = useRef(0);
   const querySeqRef = useRef(0);
+  const reconcileSeqRef = useRef(0);
+  const papersRef = useRef<PaperDTO[]>([]);
+  const turnsRef = useRef<TurnDTO[]>([]);
+
+  // Serialized & coalesced scope synchronization state.
+  // At most one PUT /scope is in flight at any time so the final user selection
+  // always wins on the FastAPI backend.
+  const confirmedScopeRef = useRef<string[]>([]);
+  const desiredScopeRef = useRef<string[]>([]);
+  const scopeInFlightRef = useRef(false);
+  const scopeRunTokenRef = useRef(0);
+
+  useEffect(() => {
+    activeSessionIdRef.current = sessionId;
+  }, [sessionId]);
+
+  useEffect(() => {
+    papersRef.current = papers;
+  }, [papers]);
+
+  useEffect(() => {
+    turnsRef.current = turns;
+  }, [turns]);
 
   const effectiveRanking = resolveRanking(ranking, selectedScope.length);
   const currentQuestion = questions[mode] ?? '';
   const scopeIssue = config
     ? getScopeIssue(mode, selectedScope.length, config.max_analysis_papers)
     : null;
+
+  const setScopeImmediate = useCallback((nextScope: string[]) => {
+    confirmedScopeRef.current = nextScope;
+    desiredScopeRef.current = nextScope;
+    setSelectedScope(nextScope);
+  }, []);
+
+  const invalidateScopeSync = useCallback(() => {
+    scopeRunTokenRef.current += 1;
+    scopeInFlightRef.current = false;
+    setIsScopeSyncing(false);
+  }, []);
 
   const cancelInFlightQuery = useCallback(() => {
     querySeqRef.current += 1;
@@ -104,12 +140,17 @@ export function App({ client = apiClient }: AppProps) {
 
   const createFreshSession = useCallback(
     async (reason?: string) => {
+      invalidateScopeSync();
+      reconcileSeqRef.current += 1;
       const created = await client.createSession();
       writeStoredSessionId(created.session_id);
+      activeSessionIdRef.current = created.session_id;
       setSessionId(created.session_id);
       setPapers([]);
-      setSelectedScope([]);
+      papersRef.current = [];
+      setScopeImmediate([]);
       setTurns([]);
+      turnsRef.current = [];
       setImportResults([]);
       setNotice(null);
       if (reason) {
@@ -117,12 +158,13 @@ export function App({ client = apiClient }: AppProps) {
       }
       return created.session_id;
     },
-    [client],
+    [client, invalidateScopeSync, setScopeImmediate],
   );
 
   const handleSessionExpired = useCallback(async () => {
     cancelInFlightQuery();
     cancelInFlightUpload();
+    invalidateScopeSync();
     clearStoredSessionId();
     try {
       await createFreshSession('Your backend session expired. Started a fresh session.');
@@ -133,7 +175,107 @@ export function App({ client = apiClient }: AppProps) {
           : 'Failed to create a fresh session on the backend.';
       setNotice({ level: 'error', message: msg });
     }
-  }, [cancelInFlightQuery, cancelInFlightUpload, createFreshSession]);
+  }, [cancelInFlightQuery, cancelInFlightUpload, createFreshSession, invalidateScopeSync]);
+
+  const reconcileSessionState = useCallback(
+    async (
+      targetSessionId: string,
+      options: {
+        syncPapers: boolean;
+        reason: 'aborted' | 'timeout';
+        prevTurnCount: number;
+        prevPaperIds: string[];
+      },
+    ) => {
+      const seq = ++reconcileSeqRef.current;
+      const initialVerb =
+        options.reason === 'timeout'
+          ? options.syncPapers
+            ? 'The upload timed out in the browser.'
+            : 'The request timed out in the browser.'
+          : options.syncPapers
+            ? 'Stopped waiting for upload.'
+            : 'Stopped waiting for results.';
+
+      setNotice({
+        level: options.reason === 'timeout' ? 'warning' : 'info',
+        message: `${initialVerb} The backend may still finish this operation — syncing session state…`,
+      });
+
+      try {
+        if (options.syncPapers) {
+          const [paperResp, turnResp] = await Promise.all([
+            client.listPapers(targetSessionId),
+            client.listTurns(targetSessionId),
+          ]);
+          if (
+            seq !== reconcileSeqRef.current ||
+            activeSessionIdRef.current !== targetSessionId
+          ) {
+            return;
+          }
+          const prevSet = new Set(options.prevPaperIds);
+          const addedCount = paperResp.papers.filter((p) => !prevSet.has(p.id)).length;
+          invalidateScopeSync();
+          setPapers(paperResp.papers);
+          papersRef.current = paperResp.papers;
+          setScopeImmediate(paperResp.selected_scope);
+          setTurns(turnResp.turns);
+          turnsRef.current = turnResp.turns;
+
+          if (addedCount > 0) {
+            setNotice({
+              level: 'info',
+              message: `${initialVerb} The backend finished indexing ${addedCount} new ${addedCount === 1 ? 'paper' : 'papers'}. Library and scope have been synced.`,
+            });
+          } else {
+            setNotice({
+              level: options.reason === 'timeout' ? 'warning' : 'info',
+              message: `${initialVerb} Library and history are synced with the current server state.`,
+            });
+          }
+        } else {
+          const turnResp = await client.listTurns(targetSessionId);
+          if (
+            seq !== reconcileSeqRef.current ||
+            activeSessionIdRef.current !== targetSessionId
+          ) {
+            return;
+          }
+          setTurns(turnResp.turns);
+          turnsRef.current = turnResp.turns;
+
+          if (turnResp.turns.length > options.prevTurnCount) {
+            setNotice({
+              level: 'info',
+              message: `${initialVerb} A completed turn was already saved on the server. History has been synced.`,
+            });
+          } else {
+            setNotice({
+              level: options.reason === 'timeout' ? 'warning' : 'info',
+              message: `${initialVerb} The backend may still finish processing; history is synced with the current server state.`,
+            });
+          }
+        }
+      } catch (err) {
+        if (
+          seq !== reconcileSeqRef.current ||
+          activeSessionIdRef.current !== targetSessionId
+        ) {
+          return;
+        }
+        if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
+          await handleSessionExpired();
+          return;
+        }
+        setNotice({
+          level: 'warning',
+          message: `${initialVerb} Could not sync current server state automatically. Refresh or run a new query to verify.`,
+        });
+      }
+    },
+    [client, handleSessionExpired, invalidateScopeSync, setScopeImmediate],
+  );
 
   const bootstrap = useCallback(async () => {
     setBootState('loading');
@@ -147,7 +289,6 @@ export function App({ client = apiClient }: AppProps) {
         setMode(cfg.modes[0]);
       }
 
-      // Best-effort readiness snapshot for configuration details.
       client.ready().then(setReadiness).catch(() => setReadiness(null));
 
       const stored = readStoredSessionId();
@@ -158,10 +299,13 @@ export function App({ client = apiClient }: AppProps) {
             client.listPapers(stored),
             client.listTurns(stored),
           ]);
+          activeSessionIdRef.current = stored;
           setSessionId(stored);
           setPapers(paperResp.papers);
-          setSelectedScope(paperResp.selected_scope);
+          papersRef.current = paperResp.papers;
+          setScopeImmediate(paperResp.selected_scope);
           setTurns(turnResp.turns);
+          turnsRef.current = turnResp.turns;
           setBootState('ready');
           return;
         } catch (err) {
@@ -187,7 +331,7 @@ export function App({ client = apiClient }: AppProps) {
       setBootError(message);
       setBootState('error');
     }
-  }, [client, createFreshSession]);
+  }, [client, createFreshSession, setScopeImmediate]);
 
   useEffect(() => {
     if (initStartedRef.current) return;
@@ -234,6 +378,7 @@ export function App({ client = apiClient }: AppProps) {
     const oldId = sessionId;
     cancelInFlightQuery();
     cancelInFlightUpload();
+    invalidateScopeSync();
     setNotice(null);
     setSessionNotice(null);
     try {
@@ -254,7 +399,13 @@ export function App({ client = apiClient }: AppProps) {
 
   const handleUpload = async (files: File[]): Promise<boolean> => {
     if (!sessionId || files.length === 0) return false;
+    const targetSessionId = sessionId;
+    const prevPaperIds = papersRef.current.map((p) => p.id);
+    const prevTurnCount = turnsRef.current.length;
+
     cancelInFlightQuery();
+    invalidateScopeSync();
+    reconcileSeqRef.current += 1;
     setNotice(null);
     setImportResults([]);
 
@@ -264,19 +415,21 @@ export function App({ client = apiClient }: AppProps) {
     setUploadProgress({ loaded: 0, total: 0, percent: 0 });
 
     try {
-      const resp = await client.uploadPapers(sessionId, files, {
+      const resp = await client.uploadPapers(targetSessionId, files, {
         signal: controller.signal,
         onProgress: (progress) => setUploadProgress(progress),
       });
 
-      const prevIds = papers.map((p) => p.id);
+      if (activeSessionIdRef.current !== targetSessionId) return false;
       const nextIds = resp.papers.map((p) => p.id);
       setPapers(resp.papers);
-      setSelectedScope(resp.selected_scope);
+      papersRef.current = resp.papers;
+      setScopeImmediate(resp.selected_scope);
       setImportResults(resp.results);
 
-      if (!sameIdSet(prevIds, nextIds)) {
+      if (!sameIdSet(prevPaperIds, nextIds)) {
         setTurns([]);
+        turnsRef.current = [];
       }
       if (resp.had_error) {
         setNotice({
@@ -288,9 +441,15 @@ export function App({ client = apiClient }: AppProps) {
       return !resp.had_error;
     } catch (err) {
       if (isAbortError(err)) {
-        setNotice({
-          level: 'info',
-          message: 'Upload cancelled.',
+        // Explicit user cancellation handles reconciliation in handleCancelUpload.
+        return false;
+      }
+      if (err instanceof ApiError && err.code === 'CLIENT_TIMEOUT') {
+        await reconcileSessionState(targetSessionId, {
+          syncPapers: true,
+          reason: 'timeout',
+          prevTurnCount,
+          prevPaperIds,
         });
         return false;
       }
@@ -306,52 +465,118 @@ export function App({ client = apiClient }: AppProps) {
     } finally {
       if (uploadAbortRef.current === controller) {
         uploadAbortRef.current = null;
+        setIsUploading(false);
+        setUploadProgress(null);
       }
-      setIsUploading(false);
-      setUploadProgress(null);
     }
   };
 
-  const handleScopeChange = async (nextIds: string[]) => {
-    if (!sessionId) return;
-    if (sameIdSet(nextIds, selectedScope)) return;
+  const handleCancelUpload = () => {
+    if (!sessionId || !uploadAbortRef.current) return;
+    const targetSessionId = sessionId;
+    const prevPaperIds = papersRef.current.map((p) => p.id);
+    const prevTurnCount = turnsRef.current.length;
+    cancelInFlightUpload();
+    void reconcileSessionState(targetSessionId, {
+      syncPapers: true,
+      reason: 'aborted',
+      prevTurnCount,
+      prevPaperIds,
+    });
+  };
 
-    const seq = ++scopeSeqRef.current;
-    const prevScope = selectedScope;
-    setSelectedScope(nextIds);
+  const flushScopeQueue = useCallback(
+    async (targetSessionId: string, token: number) => {
+      try {
+        while (token === scopeRunTokenRef.current) {
+          const targetScope = [...desiredScopeRef.current];
+          if (sameIdSet(targetScope, confirmedScopeRef.current)) {
+            setSelectedScope(confirmedScopeRef.current);
+            break;
+          }
+
+          const updated = await client.setScope(targetSessionId, targetScope);
+          if (
+            token !== scopeRunTokenRef.current ||
+            activeSessionIdRef.current !== targetSessionId
+          ) {
+            return;
+          }
+
+          confirmedScopeRef.current = updated.selected_scope;
+          if (updated.turns_cleared) {
+            cancelInFlightQuery();
+            setTurns([]);
+            turnsRef.current = [];
+          }
+
+          // Only stop once the server matches the latest user-desired selection;
+          // if the user toggled again during the PUT, loop and send one final PUT.
+          if (sameIdSet(desiredScopeRef.current, targetScope)) {
+            setSelectedScope(updated.selected_scope);
+            break;
+          }
+        }
+      } catch (err) {
+        if (
+          token !== scopeRunTokenRef.current ||
+          activeSessionIdRef.current !== targetSessionId
+        ) {
+          return;
+        }
+        if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
+          await handleSessionExpired();
+          return;
+        }
+        // Revert optimistic UI back to the last server-confirmed scope.
+        desiredScopeRef.current = confirmedScopeRef.current;
+        setSelectedScope(confirmedScopeRef.current);
+        setNotice({
+          level: 'error',
+          message: err instanceof ApiError ? err.message : 'Could not update paper scope.',
+        });
+      } finally {
+        if (token === scopeRunTokenRef.current) {
+          scopeInFlightRef.current = false;
+          setIsScopeSyncing(false);
+        }
+      }
+    },
+    [cancelInFlightQuery, client, handleSessionExpired],
+  );
+
+  const handleScopeChange = (nextIds: string[]) => {
+    if (!sessionId) return;
+    if (sameIdSet(nextIds, desiredScopeRef.current)) return;
+
+    desiredScopeRef.current = [...nextIds];
+    setSelectedScope([...nextIds]);
     setNotice(null);
 
-    try {
-      const updated = await client.setScope(sessionId, nextIds);
-      if (seq !== scopeSeqRef.current) return;
-      setSelectedScope(updated.selected_scope);
-      if (updated.turns_cleared) {
-        cancelInFlightQuery();
-        setTurns([]);
-      }
-    } catch (err) {
-      if (seq !== scopeSeqRef.current) return;
-      if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
-        await handleSessionExpired();
-        return;
-      }
-      setSelectedScope(prevScope);
-      setNotice({
-        level: 'error',
-        message: err instanceof ApiError ? err.message : 'Could not update paper scope.',
-      });
+    if (scopeInFlightRef.current) {
+      // A PUT is already in flight; it will coalesce and send desiredScopeRef next.
+      return;
     }
+
+    const token = ++scopeRunTokenRef.current;
+    scopeInFlightRef.current = true;
+    setIsScopeSyncing(true);
+    void flushScopeQueue(sessionId, token);
   };
 
   const handleClearLibrary = async () => {
     if (!sessionId) return;
     cancelInFlightQuery();
+    invalidateScopeSync();
+    reconcileSeqRef.current += 1;
     setNotice(null);
     try {
       await client.clearPapers(sessionId);
       setPapers([]);
-      setSelectedScope([]);
+      papersRef.current = [];
+      setScopeImmediate([]);
       setTurns([]);
+      turnsRef.current = [];
       setImportResults([]);
       setSessionNotice(null);
     } catch (err) {
@@ -369,10 +594,12 @@ export function App({ client = apiClient }: AppProps) {
   const handleClearTurns = async () => {
     if (!sessionId) return;
     cancelInFlightQuery();
+    reconcileSeqRef.current += 1;
     setNotice(null);
     try {
       await client.clearTurns(sessionId);
       setTurns([]);
+      turnsRef.current = [];
     } catch (err) {
       if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
         await handleSessionExpired();
@@ -386,8 +613,21 @@ export function App({ client = apiClient }: AppProps) {
     }
   };
 
+  const handleCancelQuery = () => {
+    if (!sessionId || !queryAbortRef.current) return;
+    const targetSessionId = sessionId;
+    const prevTurnCount = turnsRef.current.length;
+    cancelInFlightQuery();
+    void reconcileSessionState(targetSessionId, {
+      syncPapers: false,
+      reason: 'aborted',
+      prevTurnCount,
+      prevPaperIds: [],
+    });
+  };
+
   const handleSubmit = async () => {
-    if (!sessionId || !config) return;
+    if (!sessionId || !config || scopeInFlightRef.current) return;
     const trimmed = currentQuestion.trim();
 
     if (mode === 'Search' && !trimmed) {
@@ -399,9 +639,13 @@ export function App({ client = apiClient }: AppProps) {
       return;
     }
 
+    const targetSessionId = sessionId;
+    const prevTurnCount = turnsRef.current.length;
+
     setNotice(null);
     setSessionNotice(null);
     cancelInFlightQuery();
+    reconcileSeqRef.current += 1;
 
     const controller = new AbortController();
     queryAbortRef.current = controller;
@@ -411,10 +655,10 @@ export function App({ client = apiClient }: AppProps) {
     try {
       if (mode === 'Search') {
         const resp = await client.search(
-          sessionId,
+          targetSessionId,
           {
             query: trimmed,
-            paper_ids: selectedScope,
+            paper_ids: confirmedScopeRef.current,
             ranking: effectiveRanking,
             limit: searchLimit,
           },
@@ -425,9 +669,11 @@ export function App({ client = apiClient }: AppProps) {
           setNotice({ level: 'warning', message: resp.warning });
         }
         if (resp.persisted !== false) {
-          setTurns((prev) =>
-            [...prev, resp.turn].slice(-config.max_turns_per_session),
-          );
+          setTurns((prev) => {
+            const next = [...prev, resp.turn].slice(-config.max_turns_per_session);
+            turnsRef.current = next;
+            return next;
+          });
         } else {
           setNotice({
             level: 'info',
@@ -437,19 +683,21 @@ export function App({ client = apiClient }: AppProps) {
         }
       } else {
         const resp = await client.analyze(
-          sessionId,
+          targetSessionId,
           {
             mode,
             question: trimmed,
-            paper_ids: selectedScope,
+            paper_ids: confirmedScopeRef.current,
           },
           controller.signal,
         );
         if (seq !== querySeqRef.current) return;
         if (resp.persisted !== false) {
-          setTurns((prev) =>
-            [...prev, resp.turn].slice(-config.max_turns_per_session),
-          );
+          setTurns((prev) => {
+            const next = [...prev, resp.turn].slice(-config.max_turns_per_session);
+            turnsRef.current = next;
+            return next;
+          });
         } else {
           setNotice({
             level: 'info',
@@ -460,9 +708,15 @@ export function App({ client = apiClient }: AppProps) {
       }
     } catch (err) {
       if (seq !== querySeqRef.current || isAbortError(err)) {
-        if (isAbortError(err)) {
-          setNotice({ level: 'info', message: 'Request cancelled.' });
-        }
+        return;
+      }
+      if (err instanceof ApiError && err.code === 'CLIENT_TIMEOUT') {
+        await reconcileSessionState(targetSessionId, {
+          syncPapers: false,
+          reason: 'timeout',
+          prevTurnCount,
+          prevPaperIds: [],
+        });
         return;
       }
       if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
@@ -511,7 +765,7 @@ export function App({ client = apiClient }: AppProps) {
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         onUpload={handleUpload}
-        onCancelUpload={cancelInFlightUpload}
+        onCancelUpload={handleCancelUpload}
         onClearLibrary={handleClearLibrary}
         onNewSession={handleNewSession}
         onDismissImportResults={() => setImportResults([])}
@@ -619,9 +873,7 @@ export function App({ client = apiClient }: AppProps) {
                   maxAnalysisPapers={config.max_analysis_papers}
                   scopeIssue={scopeIssue}
                   disabled={isUploading}
-                  onChange={(ids) => {
-                    void handleScopeChange(ids);
-                  }}
+                  onChange={handleScopeChange}
                 />
 
                 <Composer
@@ -632,6 +884,7 @@ export function App({ client = apiClient }: AppProps) {
                   config={config}
                   scopeCount={selectedScope.length}
                   scopeIssue={scopeIssue}
+                  isScopeSyncing={isScopeSyncing}
                   isBusy={isBusy}
                   elapsedSeconds={elapsedSeconds}
                   onQuestionChange={(value) =>
@@ -642,10 +895,7 @@ export function App({ client = apiClient }: AppProps) {
                   onSubmit={() => {
                     void handleSubmit();
                   }}
-                  onCancel={() => {
-                    cancelInFlightQuery();
-                    setNotice({ level: 'info', message: 'Request cancelled.' });
-                  }}
+                  onCancel={handleCancelQuery}
                 />
 
                 {papers.length === 0 ? (

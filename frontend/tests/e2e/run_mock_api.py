@@ -133,10 +133,16 @@ def main() -> None:
         )
 
     port = int(os.getenv("E2E_API_PORT", "8000"))
+    web_port = os.getenv("E2E_WEB_PORT", "15173")
     settings = Settings(
         host="127.0.0.1",
         port=port,
-        allowed_origins=("http://127.0.0.1:5173", "http://localhost:5173"),
+        allowed_origins=(
+            "http://127.0.0.1:5173",
+            "http://localhost:5173",
+            f"http://127.0.0.1:{web_port}",
+            f"http://localhost:{web_port}",
+        ),
         load_dotenv_on_start=False,
     )
     os.environ["GEMINI_API_KEY"] = "synthetic-e2e-key-never-sent"

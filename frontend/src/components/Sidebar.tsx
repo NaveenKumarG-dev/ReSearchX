@@ -286,7 +286,7 @@ export function Sidebar({
                   className="text-btn text-btn-danger"
                   onClick={onCancelUpload}
                 >
-                  Cancel
+                  Stop waiting
                 </button>
               </div>
             </div>
