@@ -1,31 +1,10 @@
-"""Streamlit entry point. Only model weights are shared across sessions."""
-
-import os
+"""Streamlit entry point communicating strictly with the FastAPI backend."""
 
 import streamlit as st
-from dotenv import load_dotenv
 
-from researchx.assistant import TASKS, analyze
-from researchx.library import LibraryError
-from researchx.neural import (
-    DEPTH,
-    L6,
-    L12,
-    cross_model,
-    rerank,
-    search_order,
-    z_fusion_order,
-)
+from researchx.ui.client import ApiError, ResearchXClient
 from researchx.ui.results import render_history
 from researchx.ui.sidebar import sidebar
-
-load_dotenv()
-
-
-@st.cache_resource(show_spinner=False)
-def ranking_model(name):
-    return cross_model(name)
-
 
 st.set_page_config(
     page_title="ResearchX · Reading room",
@@ -35,6 +14,9 @@ st.set_page_config(
 state = st.session_state
 state.setdefault("turns", [])
 state.setdefault("batch", 0)
+state.setdefault("papers", {})
+state.setdefault("active", frozenset())
+
 st.html("""
 <style>
 .stMainBlockContainer{max-width:1100px;padding-top:4rem}
@@ -48,20 +30,70 @@ st.html("""
 </style>""")
 
 
-lib, papers = sidebar(state)
+def _get_client() -> ResearchXClient:
+    if "api_client" not in state:
+        state.api_client = ResearchXClient()
+    return state.api_client
+
+
+def _reset_session(client: ResearchXClient) -> None:
+    created = client.create_session()
+    state.session_id = created["session_id"]
+    state.papers = {}
+    state.turns = []
+    state.active = frozenset()
+    state.pop("scope", None)
+    state.session_notice = "Your backend session expired. Started a fresh session."
+
+
+def _ensure_ready(client: ResearchXClient) -> tuple[dict, str]:
+    config = state.get("api_config")
+    if config is None:
+        config = client.get_config()
+        state.api_config = config
+    if "session_id" not in state:
+        created = client.create_session()
+        state.session_id = created["session_id"]
+    return config, state.session_id
+
+
+client = _get_client()
+try:
+    config, session_id = _ensure_ready(client)
+except ApiError as err:
+    st.html("""<div class="banner"><div class="kicker">ResearchX &nbsp; / &nbsp; Reading room</div>
+<div class="headline">Explore the evidence</div>
+Search across papers and trace findings back to the page.</div>""")
+    st.error(err.message)
+    st.stop()
+
+
+def _on_session_expired() -> None:
+    try:
+        _reset_session(client)
+    except ApiError as err:
+        st.error(err.message)
+
+
+papers = sidebar(state, client, session_id, on_session_expired=_on_session_expired)
+session_id = state.session_id
+
 st.html("""<div class="banner"><div class="kicker">ResearchX &nbsp; / &nbsp; Reading room</div>
 <div class="headline">Explore the evidence</div>
 Search across papers and trace findings back to the page.</div>""")
 
-if not os.getenv("GEMINI_API_KEY"):
+if notice := state.pop("session_notice", None):
+    st.warning(notice)
+
+if not config["gemini_configured"]:
     st.info(
-        "Local search is available. Set GEMINI_API_KEY in .env and restart to enable analysis."
+        "Local search is available. Set GEMINI_API_KEY in .env and restart the backend to enable analysis."
     )
 
 mode = (
     st.segmented_control(
         "Workspace",
-        ["Ask", "Search", "Summarize", "Compare", "Research gaps"],
+        config["modes"],
         default="Ask",
         label_visibility="collapsed",
         width="stretch",
@@ -73,7 +105,7 @@ if papers:
         "Papers in scope",
         list(papers),
         default=list(papers),
-        format_func=lambda key: papers[key].name,
+        format_func=lambda key: papers[key]["name"],
         key="scope",
     )
     if len(scope) > 1 and mode in ("Ask", "Search"):
@@ -82,6 +114,7 @@ if papers:
         )
 else:
     scope = []
+
 hints = {
     "Ask": "How do the authors account for dataset bias?",
     "Search": "Search for a concept, method or dataset…",
@@ -96,15 +129,34 @@ actions = {
     "Compare": "Compare papers",
     "Research gaps": "Find research gaps",
 }
+
+
+def _scope_issue(selected_mode: str, selected_scope: list[str]) -> str | None:
+    if not selected_scope:
+        return None
+    if selected_mode == "Compare" and len(selected_scope) < 2:
+        return "Select at least two papers to compare."
+    if (
+        selected_mode != "Search"
+        and len(selected_scope) > config["max_analysis_papers"]
+    ):
+        return "Select at most eight papers for analysis. Search supports all indexed papers."
+    return None
+
+
+scope_issue = _scope_issue(mode, scope)
+if scope_issue:
+    st.warning(scope_issue)
+
 with st.form(f"request{mode}", clear_on_submit=False, border=True):
     question = st.text_input(
         "Question or focus",
         placeholder=hints[mode],
-        max_chars=1500,
+        max_chars=config["max_question_chars"],
         label_visibility="collapsed",
     )
     if mode != "Search":
-        st.caption(TASKS[mode])
+        st.caption(config["analysis_tasks"][mode])
     else:
         options = ["MiniLM-L6", "Hybrid only"]
         if len(scope) == 1:
@@ -115,7 +167,10 @@ with st.form(f"request{mode}", clear_on_submit=False, border=True):
             horizontal=True,
             help="MiniLM downloads a local model on first use. L6 scores 16 candidates. L12 scores 32 and is available for a single paper. Hybrid skips neural reranking.",
         )
-    run = st.form_submit_button(actions[mode], type="primary", disabled=not scope)
+    run = st.form_submit_button(
+        actions[mode], type="primary", disabled=not scope or bool(scope_issue)
+    )
+
 if not papers:
     st.subheader("Start with your papers")
     for col, (title, detail) in zip(
@@ -141,70 +196,56 @@ if not papers:
             st.write(detail)
     st.stop()
 
-if tuple(scope) != state.get("active"):
-    state.turns = []
-    state.active = tuple(scope)
+if frozenset(scope) != state.get("active"):
+    try:
+        updated = client.set_scope(session_id, scope)
+    except ApiError as err:
+        if err.code == "SESSION_NOT_FOUND":
+            _on_session_expired()
+            st.rerun()
+        st.error(err.message)
+    else:
+        state.active = frozenset(updated["selected_scope"])
+        if updated["turns_cleared"]:
+            state.turns = []
 
 if run:
     try:
-        stage = st.empty()
         with st.spinner("Working…", show_time=True):
-            turn = {"mode": mode, "question": question.strip()}
+            query_text = question.strip()
             if mode == "Search":
-                if not question.strip():
-                    raise LibraryError("Enter a search term.")
-                deep = ranking == "MiniLM-L12"
-                depth = 32 if deep else DEPTH
-                candidates = lib.search([question], scope, limit=depth)
-                if ranking != "Hybrid only" and len(candidates) > 1:
-                    stage.caption("Reranking passages locally…")
-                    try:
-                        candidates = rerank(
-                            ranking_model(L12 if deep else L6),
-                            question,
-                            candidates,
-                            ordering=z_fusion_order if deep else search_order,
-                            depth=depth,
-                        )
-                    except Exception:  # noqa: BLE001 - optional model, preserve hybrid results
-                        st.warning(
-                            "MiniLM unavailable. Showing hybrid results. Check the model download or disable reranking."
-                        )
-                turn["results"] = candidates[:10]
+                if not query_text:
+                    st.warning("Enter a search term.")
+                else:
+                    resp = client.search(
+                        session_id, query_text, scope, ranking=ranking, limit=10
+                    )
+                    if resp.get("warning"):
+                        st.warning(resp["warning"])
+                    state.turns = (state.turns + [resp["turn"]])[
+                        -config["max_turns_per_session"] :
+                    ]
             else:
-                history = [
-                    {
-                        "request": t["question"] or t["mode"],
-                        "answer": [f.statement for f in t["answer"].findings][:8],
-                    }
-                    for t in state.turns
-                    if "answer" in t
+                resp = client.analyze(session_id, mode, query_text, scope)
+                state.turns = (state.turns + [resp["turn"]])[
+                    -config["max_turns_per_session"] :
                 ]
-                turn["answer"] = analyze(
-                    lib,
-                    scope,
-                    mode,
-                    question,
-                    history if mode == "Ask" else [],
-                    progress=stage.caption,
-                )
-            state.turns = (state.turns + [turn])[-20:]
-    except LibraryError as err:
-        st.warning(str(err))
-    except Exception as err:  # noqa: BLE001 - sanitize provider errors
-        code = str(err).lower()
-        if "timeout" in code or "deadline" in code:
-            st.error("The request timed out. Retry or select fewer papers.")
-        elif "429" in code or "quota" in code:
-            st.error("Gemini quota reached. Check your API plan or retry later.")
-        elif "api_key" in code or "403" in code:
-            st.error("Gemini access denied. Check the key and model permissions.")
+    except ApiError as err:
+        if err.code == "SESSION_NOT_FOUND":
+            _on_session_expired()
+            st.rerun()
+        elif err.status_code in (400, 422):
+            st.warning(err.message)
         else:
-            st.error(
-                "Request failed. Check connectivity and model settings, then retry with a shorter query."
-            )
+            st.error(err.message)
 
-    finally:
-        stage.empty()
 
-render_history(state)
+def _clear_turns() -> None:
+    try:
+        client.clear_turns(session_id)
+    except ApiError as err:
+        if err.code == "SESSION_NOT_FOUND":
+            _on_session_expired()
+
+
+render_history(state, on_clear=_clear_turns)
