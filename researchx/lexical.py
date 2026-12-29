@@ -207,7 +207,7 @@ class ScopedBM25:
     def search_scored(
         self, scope: list[str], query: str, limit: int
     ) -> list[tuple[int, float]]:
-        qterms = list(dict.fromkeys(tokenize(query, self.stop)[:48]))
+        qterms = list(dict.fromkeys(tokenize(query, self.stop)))[:48]
         if not qterms or not scope:
             return []
         scope_set = set(scope)

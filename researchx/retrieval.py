@@ -13,6 +13,7 @@ class Retrieval:
     reranker: Reranker = field(default_factory=Reranker)
 
     def search(self, store: Store, model: Embedder, queries, scope, limit, balanced):
+        scope = list(dict.fromkeys(scope))
         groups = [[key] for key in scope] if balanced else [scope]
         scores = {}
         anchors = set()

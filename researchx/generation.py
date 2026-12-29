@@ -12,13 +12,13 @@ from .schemas import Draft
 def gemini():
     from langchain_google_genai import ChatGoogleGenerativeAI
 
-    key = os.getenv("GEMINI_API_KEY")
+    key = (os.getenv("GEMINI_API_KEY") or "").strip()
     if not key:
         raise LibraryError(
             "Set GEMINI_API_KEY in .env and restart Streamlit to use analysis."
         )
     return ChatGoogleGenerativeAI(
-        model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
+        model=(os.getenv("GEMINI_MODEL") or "").strip() or "gemini-3.1-flash-lite",
         api_key=key,
         temperature=0,
         timeout=75,

@@ -28,12 +28,14 @@ def plan_search(model, mode, question, names, history, progress):
                 question=query, task=TASKS[mode], papers=names, history=history[-4:]
             )
         )
-        query = plan.standalone or query
+        query = plan.standalone.strip() or query
         searches = [query, *plan.searches[:3]]
     else:
         searches = [query] if query else []
     if mode != "Ask":
         searches += FACETS
-    searches = list(dict.fromkeys(s[:700] for s in searches if s.strip()))
+    searches = list(
+        dict.fromkeys(trimmed for s in searches if (trimmed := s[:700].strip()))
+    )
 
     return query, searches

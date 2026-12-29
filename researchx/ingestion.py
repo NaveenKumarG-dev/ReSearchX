@@ -27,8 +27,22 @@ def index_paper(
     else:
         chunks, skipped = chunker.split(pages)
         index_texts = [body for _, body in chunks]
-    if any(p.name == name for p in papers.values()):
-        name = f"{name} ({key[:8]})"
+    name = (
+        " ".join(
+            "".join(
+                ch if ord(ch) >= 32 and ord(ch) != 127 else " " for ch in name
+            ).split()
+        )
+        or f"paper-{key[:8]}.pdf"
+    )
+    existing_names = {p.name for p in papers.values()}
+    if name in existing_names:
+        candidate = f"{name} ({key[:8]})"
+        suffix = 2
+        while candidate in existing_names:
+            candidate = f"{name} ({key[:8]}-{suffix})"
+            suffix += 1
+        name = candidate
     vectors = model.embed(index_texts, batch_size=32)
     if hasattr(store, "insert_contextual"):
         store.insert_contextual(key, chunks, vectors, index_texts=index_texts)

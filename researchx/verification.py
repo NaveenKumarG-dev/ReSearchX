@@ -7,9 +7,29 @@ from .generation import payload, structured
 from .schemas import Answer, Citation, Finding, Review
 from .typography import PDF_TRANSLATION
 
+_VALID_GROUPED = r"\d{1,3}(?:,\d{3})+(?!,\d)(?:\.\d+)?"
+_MALFORMED_GROUPED = r"\d+(?:,\d+)+(?:\.\d+)?"
+_PLAIN_NUM = r"\d+(?:\.\d+)?|\.\d+"
+
 PERCENT = re.compile(
-    r"(?<![\w.])([+\-−]?\d+(?:\.\d+)?)\s*(?:%|percent\b|per cent\b)", re.IGNORECASE
+    rf"(?<![\w.])(?<!\d,)([+\-−]?(?:{_VALID_GROUPED}|{_MALFORMED_GROUPED}|{_PLAIN_NUM}))"
+    r"\s*(%|percent\b|per\s+cent\b|pct\b|percentage\s+points?\b)",
+    re.IGNORECASE,
 )
+_GROUPED_RE = re.compile(r"^\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+
+
+def _normalize_percentage(raw_num: str, raw_unit: str) -> tuple[str, Decimal | str]:
+    unit = "pp" if raw_unit.lower().startswith("percentage") else "pct"
+    cleaned = raw_num.replace("−", "-")
+    sign = ""
+    if cleaned.startswith(("+", "-")):
+        sign = "-" if cleaned[0] == "-" else ""
+        cleaned = cleaned[1:]
+    if "," in cleaned and not _GROUPED_RE.fullmatch(cleaned):
+        return (unit, f"raw:{sign}{cleaned}")
+    return (unit, Decimal(sign + cleaned.replace(",", "")))
+
 
 _CHAR_MAP = (
     str.maketrans(
@@ -82,10 +102,15 @@ def resolve_quote(raw_quote: str, passage: str) -> str | None:
 
 
 def percentages_supported(statement: str, quotes: list[str]) -> bool:
-    """Keep explicit percentages only if a cited quote supplies the same value."""
+    """Keep explicit percentages only if a cited quote supplies the same value and unit.
+
+    Distinguishes percentage points from percent/%/per cent/pct and avoids partial
+    matches on malformed comma-grouped numbers. Checks numeric values and units only;
+    semantic direction (e.g. increase vs decrease) is left to the model review pass.
+    """
 
     def values(text):
-        return {Decimal(v.replace("−", "-")) for v in PERCENT.findall(text)}
+        return {_normalize_percentage(num, unit) for num, unit in PERCENT.findall(text)}
 
     return values(statement) <= set().union(*(values(q) for q in quotes))
 

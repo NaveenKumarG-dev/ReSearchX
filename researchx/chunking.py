@@ -7,7 +7,7 @@ from .domain import LibraryError
 from .typography import PDF_TRANSLATION
 
 _NUMBERED_HEADING_RE = re.compile(
-    r"^(?:\d+(?:\.\d+){0,2}\.?|[IVX]{1,4}\.)\s+([A-Z][A-Za-z0-9 ,:&/\-()]{2,70})$"
+    r"^(?:\d{1,2}(?:\.\d{1,2}){0,2}\.?|[IVX]{1,4}\.)\s+([A-Z][A-Za-z0-9 ,:&/\-()]{2,70})$"
 )
 _KNOWN_HEADINGS = frozenset(
     {
@@ -63,7 +63,7 @@ def _detect_heading(line: str) -> str | None:
     if match:
         title = match.group(1).strip()
         words = title.split()
-        if len(words) <= 10 and not any(ch.isdigit() for ch in title[:1]):
+        if len(words) <= 10:
             return s
     return None
 
@@ -130,8 +130,10 @@ class Chunker:
                     if body:
                         chunks.append((number, body))
                         index_texts.append(f"[{heading}] {body}" if heading else body)
-            if len(chunks) > self.max_chunks:
-                raise LibraryError("Too much text. Split the PDF and try again.")
+                        if len(chunks) > self.max_chunks:
+                            raise LibraryError(
+                                "Too much text. Split the PDF and try again."
+                            )
         if not chunks:
             raise LibraryError(
                 "No readable text. Run OCR before importing scanned pages."

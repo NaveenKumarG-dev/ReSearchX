@@ -68,25 +68,53 @@ class PrefixedEncoder:
         return [_normalize(vec) for vec in self.model.query_embed(prefixed)]
 
 
-def encoder(name: str = BGE, *, threads: int | None = None):
+CACHE_ROOT = Path(__file__).resolve().parent.parent / ".cache"
+
+
+def find_model_info(cls, name: str) -> dict:
+    """Look up a FastEmbed model descriptor, failing clearly if unsupported."""
+    info = next(
+        (item for item in cls.list_supported_models() if item["model"] == name),
+        None,
+    )
+    if info is None:
+        raise ValueError(f"Unsupported FastEmbed model: {name}")
+    return info
+
+
+def is_model_cached(cache: Path, info: dict) -> bool:
+    """Return True only when a complete model snapshot exists locally."""
+    repo = (info.get("sources") or {}).get("hf")
+    if not repo:
+        return False
+    required = (
+        info["model_file"],
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+        *(info.get("additional_files") or ()),
+    )
+    for snapshot in cache.glob(f"models--{repo.replace('/', '--')}/snapshots/*"):
+        if snapshot.is_dir() and all((snapshot / rel).is_file() for rel in required):
+            return True
+    return False
+
+
+def encoder(
+    name: str = BGE, *, threads: int | None = None, cache_dir: Path | None = None
+):
     from fastembed import TextEmbedding
 
-    cache = Path(".cache/embed")
-    info = next(
-        item for item in TextEmbedding.list_supported_models() if item["model"] == name
-    )
-    repo = info["sources"].get("hf")
-    cached = repo and any(
-        cache.glob(
-            f"models--{repo.replace('/', '--')}/snapshots/*/{info['model_file']}"
-        )
-    )
+    cache = Path(cache_dir) if cache_dir is not None else CACHE_ROOT / "embed"
+    info = find_model_info(TextEmbedding, name)
+    cached = is_model_cached(cache, info)
     worker_threads = threads if threads is not None else min(8, os.cpu_count() or 4)
     raw = TextEmbedding(
         name,
         cache_dir=str(cache),
         threads=worker_threads,
-        local_files_only=bool(cached),
+        local_files_only=cached,
     )
     q_pref, d_pref = MODEL_PREFIXES.get(name, ("", ""))
     return PrefixedEncoder(raw, query_prefix=q_pref, passage_prefix=d_pref)

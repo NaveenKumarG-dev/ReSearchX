@@ -12,23 +12,16 @@ L6 = "Xenova/ms-marco-MiniLM-L-6-v2"
 L12 = "Xenova/ms-marco-MiniLM-L-12-v2"
 
 
-def cross_model(name: str = L6, *, threads: int | None = None):
+def cross_model(name: str = L6, *, threads: int | None = None, cache_dir=None):
     from pathlib import Path
 
     from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-    cache = Path(".cache/rank")
-    info = next(
-        item
-        for item in TextCrossEncoder.list_supported_models()
-        if item["model"] == name
-    )
-    repo = info["sources"].get("hf")
-    cached = repo and any(
-        cache.glob(
-            f"models--{repo.replace('/', '--')}/snapshots/*/{info['model_file']}"
-        )
-    )
+    from .embeddings import CACHE_ROOT, find_model_info, is_model_cached
+
+    cache = Path(cache_dir) if cache_dir is not None else CACHE_ROOT / "rank"
+    info = find_model_info(TextCrossEncoder, name)
+    cached = is_model_cached(cache, info)
     worker_threads = (
         threads
         if threads is not None
@@ -38,12 +31,14 @@ def cross_model(name: str = L6, *, threads: int | None = None):
         name,
         cache_dir=str(cache),
         threads=worker_threads,
-        local_files_only=bool(cached),
+        local_files_only=cached,
     )
 
 
 def fused_order(logits):
     """Legacy reciprocal-rank fusion, retained for candidate selection and replay."""
+    if not all(map(isfinite, logits)):
+        raise ValueError("Invalid cross-encoder output")
     neural = sorted(range(len(logits)), key=logits.__getitem__, reverse=True)
     ranks = {idx: i for i, idx in enumerate(neural)}
     return sorted(

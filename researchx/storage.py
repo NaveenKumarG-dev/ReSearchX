@@ -58,6 +58,8 @@ class SQLiteStore:
                     ).lastrowid
                     lex_body = index_texts[idx] if index_texts is not None else body
                     bm25_entries.append((row, lex_body))
+                if not bm25_entries:
+                    return
                 staged = self.bm25.stage(key, bm25_entries)
                 self.bm25.commit(staged)
         except BaseException:
