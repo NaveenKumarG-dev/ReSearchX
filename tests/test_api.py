@@ -620,3 +620,247 @@ def test_create_app_loads_dotenv_before_settings_without_overriding(
     assert app_c.state.settings.gemini_model == "explicit-model"
     assert app_c.state.settings.max_sessions == 5
     assert app_c.state.settings.gemini_configured is False
+
+
+def test_analyze_survives_concurrent_clear_and_replacement_without_use_after_close():
+    import asyncio
+    import threading
+    import time
+
+    import httpx
+
+    entered_plan = threading.Event()
+    release_plan = threading.Event()
+
+    class BlockingPlanLLM(FakeLLM):
+        def with_structured_output(self, schema, **kwargs):
+            def respond(payload):
+                if schema == Plan:
+                    entered_plan.set()
+                    release_plan.wait(timeout=5)
+                    return Plan(standalone="accuracy", searches=[])
+                return (
+                    super(BlockingPlanLLM, self)
+                    .with_structured_output(schema, **kwargs)
+                    .invoke(payload)
+                )
+
+            return RunnableLambda(respond)
+
+    app = make_app(llm_factory=lambda: BlockingPlanLLM())
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as ac:
+            s1 = (await ac.post("/api/v1/sessions")).json()["session_id"]
+            s2 = (await ac.post("/api/v1/sessions")).json()["session_id"]
+            up1 = await ac.post(
+                f"/api/v1/sessions/{s1}/papers",
+                files=[
+                    (
+                        "files",
+                        (
+                            "Atlas.pdf",
+                            pdf("Atlas achieved 83% accuracy."),
+                            "application/pdf",
+                        ),
+                    )
+                ],
+            )
+            up2 = await ac.post(
+                f"/api/v1/sessions/{s2}/papers",
+                files=[
+                    (
+                        "files",
+                        ("Other.pdf", pdf("Other paper text."), "application/pdf"),
+                    )
+                ],
+            )
+            assert up1.status_code == 200 and up2.status_code == 200
+            atlas_id = up1.json()["papers"][0]["id"]
+
+            # Track close calls on s1's original Library instance.
+            old_lib = app.state.sessions._sessions[s1].library
+            assert old_lib is not None
+            closed_count = {"n": 0}
+            orig_close = old_lib.close
+
+            def tracked_close():
+                closed_count["n"] += 1
+                return orig_close()
+
+            old_lib.close = tracked_close
+
+            # Start analysis in background; it blocks in Plan BEFORE calling lib.search().
+            analyze_task = asyncio.create_task(
+                ac.post(
+                    f"/api/v1/sessions/{s1}/analyze",
+                    json={
+                        "mode": "Ask",
+                        "question": "What accuracy?",
+                        "paper_ids": [atlas_id],
+                    },
+                )
+            )
+            assert await asyncio.to_thread(entered_plan.wait, 2.0)
+
+            try:
+                t0 = time.perf_counter()
+                # Global responsiveness + cross-session isolation while analyze blocks
+                assert (
+                    await asyncio.wait_for(ac.get("/healthz"), timeout=1.0)
+                ).status_code == 200
+                assert (
+                    await asyncio.wait_for(ac.get("/readyz"), timeout=1.0)
+                ).status_code == 200
+                s2_papers = await asyncio.wait_for(
+                    ac.get(f"/api/v1/sessions/{s2}/papers"), timeout=1.0
+                )
+                assert s2_papers.status_code == 200
+                assert [p["name"] for p in s2_papers.json()["papers"]] == ["Other.pdf"]
+
+                # Concurrent DELETE /papers retires old_lib without blocking or closing it yet
+                clr = await asyncio.wait_for(
+                    ac.delete(f"/api/v1/sessions/{s1}/papers"), timeout=1.0
+                )
+                assert clr.status_code == 204
+                assert closed_count["n"] == 0
+                assert (await ac.get(f"/api/v1/sessions/{s1}/papers")).json()[
+                    "papers"
+                ] == []
+
+                # Uploading a fresh paper into the cleared session creates a new isolated Library
+                fresh_up = await asyncio.wait_for(
+                    ac.post(
+                        f"/api/v1/sessions/{s1}/papers",
+                        files=[
+                            (
+                                "files",
+                                (
+                                    "Fresh.pdf",
+                                    pdf("Fresh isolated content."),
+                                    "application/pdf",
+                                ),
+                            )
+                        ],
+                    ),
+                    timeout=1.0,
+                )
+                assert fresh_up.status_code == 200
+                assert time.perf_counter() - t0 < 2.0
+            finally:
+                release_plan.set()
+
+            # Blocked analysis finishes cleanly against its leased old_lib (no ProgrammingError)
+            res = await asyncio.wait_for(analyze_task, timeout=5.0)
+            assert res.status_code == 200
+            body = res.json()
+            assert body["persisted"] is False
+            assert body["turn_count"] == 0
+            assert (
+                body["turn"]["answer"]["findings"][0]["sources"][0]["name"]
+                == "Atlas.pdf"
+            )
+
+            # old_lib closed exactly once after analyze exited its lease
+            assert closed_count["n"] == 1
+
+            # Final state: s1 has only Fresh.pdf and no stale turn; s2 untouched
+            s1_papers = (await ac.get(f"/api/v1/sessions/{s1}/papers")).json()["papers"]
+            assert [p["name"] for p in s1_papers] == ["Fresh.pdf"]
+            assert (await ac.get(f"/api/v1/sessions/{s1}/turns")).json()["turns"] == []
+            s2_papers_after = (await ac.get(f"/api/v1/sessions/{s2}/papers")).json()[
+                "papers"
+            ]
+            assert [p["name"] for p in s2_papers_after] == ["Other.pdf"]
+
+    asyncio.run(scenario())
+
+
+def test_scope_change_mid_analyze_discards_stale_turn():
+    import asyncio
+    import threading
+
+    import httpx
+
+    entered_plan = threading.Event()
+    release_plan = threading.Event()
+
+    class BlockingPlanLLM(FakeLLM):
+        def with_structured_output(self, schema, **kwargs):
+            def respond(payload):
+                if schema == Plan:
+                    entered_plan.set()
+                    release_plan.wait(timeout=5)
+                    return Plan(standalone="accuracy", searches=[])
+                return (
+                    super(BlockingPlanLLM, self)
+                    .with_structured_output(schema, **kwargs)
+                    .invoke(payload)
+                )
+
+            return RunnableLambda(respond)
+
+    app = make_app(llm_factory=lambda: BlockingPlanLLM())
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as ac:
+            s1 = (await ac.post("/api/v1/sessions")).json()["session_id"]
+            up = await ac.post(
+                f"/api/v1/sessions/{s1}/papers",
+                files=[
+                    (
+                        "files",
+                        (
+                            "Atlas.pdf",
+                            pdf("Atlas achieved 83% accuracy."),
+                            "application/pdf",
+                        ),
+                    ),
+                    (
+                        "files",
+                        (
+                            "Beacon.pdf",
+                            pdf("Beacon transformer study."),
+                            "application/pdf",
+                        ),
+                    ),
+                ],
+            )
+            pids = [p["id"] for p in up.json()["papers"]]
+
+            analyze_task = asyncio.create_task(
+                ac.post(
+                    f"/api/v1/sessions/{s1}/analyze",
+                    json={
+                        "mode": "Ask",
+                        "question": "What accuracy?",
+                        "paper_ids": pids,
+                    },
+                )
+            )
+            assert await asyncio.to_thread(entered_plan.wait, 2.0)
+
+            try:
+                sc = await asyncio.wait_for(
+                    ac.put(
+                        f"/api/v1/sessions/{s1}/scope", json={"paper_ids": [pids[0]]}
+                    ),
+                    timeout=1.0,
+                )
+                assert sc.status_code == 200
+                assert sc.json()["turns_cleared"] is True
+            finally:
+                release_plan.set()
+
+            res = await asyncio.wait_for(analyze_task, timeout=5.0)
+            assert res.status_code == 200
+            assert res.json()["persisted"] is False
+            assert (await ac.get(f"/api/v1/sessions/{s1}/turns")).json()["turns"] == []
+
+    asyncio.run(scenario())

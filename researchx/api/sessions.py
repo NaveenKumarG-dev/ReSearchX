@@ -1,4 +1,4 @@
-"""Isolated in-memory session store with TTL eviction, cap, and non-blocking close."""
+"""Isolated in-memory session store with TTL eviction, cap, and safe library retirement."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -29,6 +29,75 @@ def validate_session_id(session_id: str) -> str:
 
 
 @dataclass
+class ManagedLibrary:
+    """Reference-counted wrapper preventing use-after-close during concurrent clears.
+
+    Callers hold a lease via ``lease()`` for the entire duration of an operation
+    that may access the underlying ``Library``. ``retire()`` marks the instance
+    retired and closes it immediately only when zero leases remain; otherwise the
+    last exiting lease closes it once.
+    """
+
+    library: Library
+    generation: int
+    _lock: Lock = field(default_factory=Lock, repr=False)
+    _refs: int = field(default=0, repr=False)
+    _retired: bool = field(default=False, repr=False)
+    _closed: bool = field(default=False, repr=False)
+
+    def acquire(self) -> Library:
+        """Increment lease count while caller holds ``session.lock``."""
+        with self._lock:
+            if self._retired or self._closed:
+                raise ApiServiceError(
+                    400, "NO_PAPERS", "Index at least one paper first."
+                )
+            self._refs += 1
+            return self.library
+
+    def release(self) -> None:
+        """Decrement lease count; close library once if retired and now idle."""
+        lib_to_close = None
+        with self._lock:
+            self._refs -= 1
+            if self._refs == 0 and self._retired and not self._closed:
+                self._closed = True
+                lib_to_close = self.library
+        if lib_to_close is not None:
+            lib_to_close.close()
+
+    @contextmanager
+    def lease(self) -> Iterator[Library]:
+        lib = self.acquire()
+        try:
+            yield lib
+        finally:
+            self.release()
+
+    def retire(self) -> None:
+        """Retire without blocking active leases; close now if idle."""
+        lib_to_close = None
+        with self._lock:
+            self._retired = True
+            if self._refs == 0 and not self._closed:
+                self._closed = True
+                lib_to_close = self.library
+        if lib_to_close is not None:
+            lib_to_close.close()
+
+    def force_close(self) -> None:
+        """Blocking close used only during graceful process shutdown."""
+        lib_to_close = None
+        with self._lock:
+            self._retired = True
+            if not self._closed:
+                self._closed = True
+                lib_to_close = self.library
+        if lib_to_close is not None:
+            lib_to_close.close()
+
+
+@dataclass
 class SessionData:
     session_id: str
     created_at: datetime
@@ -36,10 +105,16 @@ class SessionData:
     lock: Lock = field(default_factory=Lock)
     _meta_lock: Lock = field(default_factory=Lock, repr=False)
     _in_use: int = field(default=0, repr=False)
-    library: Library | None = None
+    managed_library: ManagedLibrary | None = None
+    library_generation: int = 0
+    scope_epoch: int = 0
     selected_scope: list[str] = field(default_factory=list)
     turns: list[TurnDTO] = field(default_factory=list)
     closed: bool = False
+
+    @property
+    def library(self) -> Library | None:
+        return self.managed_library.library if self.managed_library else None
 
     def to_response(self, ttl_seconds: int) -> SessionResponse:
         with self._meta_lock:
@@ -59,23 +134,25 @@ class SessionData:
         with self._meta_lock:
             return self.last_accessed < cutoff
 
-    def _drain_library_if_idle(self) -> Library | None:
+    def _detach_library_if_idle(self) -> ManagedLibrary | None:
         if self._in_use != 0 or not self.closed:
             return None
         if not self.lock.acquire(blocking=False):
             return None
         try:
-            lib = self.library
-            self.library = None
+            managed = self.managed_library
+            self.managed_library = None
             self.selected_scope = []
             self.turns = []
-            return lib
+            self.library_generation += 1
+            self.scope_epoch += 1
+            return managed
         finally:
             self.lock.release()
 
     @contextmanager
     def operation(self) -> Iterator[None]:
-        """Track an active worker operation and close deferred library on exit."""
+        """Track an active worker operation and retire deferred library on exit."""
         with self._meta_lock:
             if self.closed:
                 raise ApiServiceError(
@@ -85,38 +162,35 @@ class SessionData:
         try:
             yield
         finally:
-            lib_to_close = None
+            managed_to_retire = None
             with self._meta_lock:
                 self._in_use -= 1
-                lib_to_close = self._drain_library_if_idle()
-            if lib_to_close is not None:
-                lib_to_close.close()
+                managed_to_retire = self._detach_library_if_idle()
+            if managed_to_retire is not None:
+                managed_to_retire.retire()
 
     def request_close(self) -> None:
-        """Mark session closed and close library only if idle and lock is uncontended.
-
-        Never blocks waiting for a worker thread holding ``self.lock``.
-        If an operation is currently active, ``operation()`` closes the library
-        once the active count returns to zero.
-        """
-        lib_to_close = None
+        """Mark session closed and retire library without blocking active workers."""
+        managed_to_retire = None
         with self._meta_lock:
             self.closed = True
-            lib_to_close = self._drain_library_if_idle()
-        if lib_to_close is not None:
-            lib_to_close.close()
+            managed_to_retire = self._detach_library_if_idle()
+        if managed_to_retire is not None:
+            managed_to_retire.retire()
 
     def close(self) -> None:
         """Blocking close used during graceful process shutdown."""
         with self._meta_lock:
             self.closed = True
         with self.lock:
-            lib = self.library
-            self.library = None
+            managed = self.managed_library
+            self.managed_library = None
             self.selected_scope = []
             self.turns = []
-        if lib is not None:
-            lib.close()
+            self.library_generation += 1
+            self.scope_epoch += 1
+        if managed is not None:
+            managed.force_close()
 
 
 class SessionManager:

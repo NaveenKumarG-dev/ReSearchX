@@ -149,6 +149,7 @@ class SearchResponse(BaseModel):
     turn: TurnDTO
     turn_count: int
     warning: str | None = None
+    persisted: bool = True
 
 
 class AnalyzeRequest(StrictRequest):
@@ -160,3 +161,4 @@ class AnalyzeRequest(StrictRequest):
 class AnalyzeResponse(BaseModel):
     turn: TurnDTO
     turn_count: int
+    persisted: bool = True

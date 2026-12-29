@@ -222,14 +222,16 @@ if run:
                     )
                     if resp.get("warning"):
                         st.warning(resp["warning"])
+                    if resp.get("persisted", True):
+                        state.turns = (state.turns + [resp["turn"]])[
+                            -config["max_turns_per_session"] :
+                        ]
+            else:
+                resp = client.analyze(session_id, mode, query_text, scope)
+                if resp.get("persisted", True):
                     state.turns = (state.turns + [resp["turn"]])[
                         -config["max_turns_per_session"] :
                     ]
-            else:
-                resp = client.analyze(session_id, mode, query_text, scope)
-                state.turns = (state.turns + [resp["turn"]])[
-                    -config["max_turns_per_session"] :
-                ]
     except ApiError as err:
         if err.code == "SESSION_NOT_FOUND":
             _on_session_expired()
