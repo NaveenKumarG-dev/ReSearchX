@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 from statistics import mean, median
 
@@ -35,7 +36,10 @@ def validate(rows, papers, group):
         scores = metrics(unique, gold, 5) | metrics(unique, gold, 10)
         scores["p1"] = int(bool(ranking) and ranking[0] in gold)
         scores["slot_ndcg10"] = metrics(ranking, gold, 10)["ndcg10"]
-        if any(row[k] != v for k, v in scores.items()):
+        if any(
+            not math.isclose(row[k], v, rel_tol=0.0, abs_tol=1e-12)
+            for k, v in scores.items()
+        ):
             raise ValueError("Inconsistent ranking metrics")
     if expected:
         raise ValueError("Missing paired observations")

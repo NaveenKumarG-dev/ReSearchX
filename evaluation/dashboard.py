@@ -34,7 +34,8 @@ strong{text-align:right}label{display:inline-block}
 const data=DATA, el=id=>document.getElementById(id);
 const labels={baseline:"Hybrid",dense:"Dense",bm25:"BM25",dense2:"Dense ×2",phrase:"Phrase boost",no_penalty:"No penalty",mini:"MiniLM",short:"520 / 80",disjoint:"520 / 0"};
 function bar(name,value,max,color,ms=false){
-return '<div class=row><span>'+name+'</span><div class=track><div class=bar style="width:'+value/max*100+'%;background:'+color+'"></div></div><strong>'+(ms?value.toFixed(2):(value*100).toFixed(1)+'%')+'</strong></div>'}
+const pct=max>0?value/max*100:0;
+return '<div class=row><span>'+name+'</span><div class=track><div class=bar style="width:'+pct+'%;background:'+color+'"></div></div><strong>'+(ms?value.toFixed(2):(value*100).toFixed(1)+'%')+'</strong></div>'}
 function render(){
 const cohort=data.challenges?el('experiment').value:'legacy',legacy=cohort==='legacy';
 const scope=el('scope').value, table=legacy?data.retrieval[scope]:data.challenges[cohort][scope];

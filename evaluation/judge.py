@@ -66,11 +66,16 @@ def digest(examples, model):
 
 def grader():
     load_dotenv()
-    model = os.getenv("JUDGE_MODEL", "gemini-3.5-flash-lite")
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        raise ValueError(
+            "Set GEMINI_API_KEY in .env or the environment to run grading."
+        )
+    model = os.getenv("JUDGE_MODEL") or "gemini-3.5-flash-lite"
     judge = structured(
         ChatGoogleGenerativeAI(
             model=model,
-            api_key=os.environ["GEMINI_API_KEY"],
+            api_key=api_key,
             temperature=0,
             timeout=60,
             max_retries=2,

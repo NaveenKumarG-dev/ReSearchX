@@ -32,24 +32,28 @@ def run():
         case = paper.cases[0]
         if not path.exists():
             lib = original().library.Library(model)
-            lib.add_pages(paper.id, paper.id, paper.pages)
-            plan = row["queries"]
-            scores = {}
-            for name, queries in [
-                ("raw", [case.query]),
-                ("standalone", plan[:1]),
-                ("combined", list(dict.fromkeys([case.query, *plan]))),
-                ("planned", plan),
-            ]:
-                docs = lib.search(queries, [paper.id], limit=16, balanced=True)
-                scores[name] = measure(docs, case)
-            if row["pages"] != [d.metadata["page"] for d in docs[:14]]:
-                raise ValueError("Replayed plan differs from live context")
-            logits = list(
-                ranker.rerank(case.query, [d.page_content for d in docs], batch_size=8)
-            )
-            scores["fusion"] = measure([docs[i] for i in order(logits, True)], case)
-            lib.close()
+            try:
+                lib.add_pages(paper.id, paper.id, paper.pages)
+                plan = row["queries"]
+                scores = {}
+                for name, queries in [
+                    ("raw", [case.query]),
+                    ("standalone", plan[:1]),
+                    ("combined", list(dict.fromkeys([case.query, *plan]))),
+                    ("planned", plan),
+                ]:
+                    docs = lib.search(queries, [paper.id], limit=16, balanced=True)
+                    scores[name] = measure(docs, case)
+                if row["pages"] != [d.metadata["page"] for d in docs[:14]]:
+                    raise ValueError("Replayed plan differs from live context")
+                logits = list(
+                    ranker.rerank(
+                        case.query, [d.page_content for d in docs], batch_size=8
+                    )
+                )
+                scores["fusion"] = measure([docs[i] for i in order(logits, True)], case)
+            finally:
+                lib.close()
             path.write_text(
                 json.dumps({"qid": case.id, "queries": plan, "scores": scores})
             )

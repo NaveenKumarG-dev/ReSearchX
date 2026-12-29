@@ -108,7 +108,7 @@ uv run --locked ruff check app.py researchx evaluation tests
 uv run --locked ruff format --check app.py researchx evaluation tests
 ```
 
-Default tests include the real embedding model and Streamlit with a simulated Gemini responder. Use `pytest -m "not integration and not live"` inside the environment for lightweight checks without model downloads.
+Default tests include the real embedding model, both MiniLM cross-encoders (L6 and L12), and Streamlit with a simulated Gemini responder. Use `pytest -m "not integration and not live"` inside the environment for lightweight checks without model downloads.
 
 For live tests with synthetic papers and your configured key, run the following in PowerShell. These tests consume Gemini quota and outputs may vary.
 

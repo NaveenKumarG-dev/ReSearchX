@@ -65,10 +65,14 @@ def load(count=48):
         if hashlib.sha256(data).hexdigest() != SHA:
             raise ValueError("Unexpected QASPER download")
         path.write_bytes(data)
-    if hashlib.sha256(path.read_bytes()).hexdigest() != SHA:
-        raise ValueError("QASPER checksum mismatch")
+    else:
+        if hashlib.sha256(path.read_bytes()).hexdigest() != SHA:
+            raise ValueError("QASPER checksum mismatch")
     with tarfile.open(path) as f:
-        raw = json.load(f.extractfile("qasper-dev-v0.3.json"))
+        member = f.extractfile("qasper-dev-v0.3.json")
+        if member is None:
+            raise ValueError("Missing qasper-dev-v0.3.json in archive")
+        raw = json.load(member)
     ids = sorted(raw)
     random.Random(SEED).shuffle(ids)
     return [prepare(k, raw[k]) for k in ids[:count]]

@@ -4,7 +4,7 @@ This follow-up uses the [existing QASPER v0.3 benchmark](EVALUATION.md) and the 
 
 ## Search decision
 
-**Ship rank fusion in Search.** Rerank the first 16 chunks with the MS MARCO MiniLM-L6 cross-encoder, then combine its order with the initial hybrid order using equal reciprocal rank weights and rank constant 20. First-stage order breaks ties. Keep the remaining candidates in order. The UI displays ten passages. This runs locally, preserves citation metadata and adds a median of roughly half a second. The checkbox restores fast hybrid search. If the model cannot load or score, Search warns and returns the hybrid list.
+**Ship rank fusion in Search.** Rerank the first 16 chunks with the MS MARCO MiniLM-L6 cross-encoder, then combine its order with the initial hybrid order using equal reciprocal rank weights and rank constant 20. First-stage order breaks ties. Keep the remaining candidates in order. The UI displays ten passages. This runs locally, preserves citation metadata and adds a median of roughly half a second. The radio control *(previously a checkbox)* restores fast hybrid search. If the model cannot load or score, Search warns and returns the hybrid list.
 
 The primary outcome was mean nDCG@10. We also checked Recall@5 for regressions. The original sample favored fusion because nDCG intervals excluded zero and Recall@5 improved in both scopes. Pure neural ranking scored higher on nDCG, but lost pooled Recall@5 on the original set (.444 to .434). The additional cohort comprised the next 48 papers in the same seeded shuffle. Its 171 eligible questions were separate from the 133 used to select fusion. Both cohorts come from the development split. This is a replication within that split, not an official test-set result.
 

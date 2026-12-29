@@ -42,11 +42,11 @@ def run(profile):
         if case.id in done:
             continue
         lib = original().library.Library(model)
-        key = lib.add_pages(paper.id, paper.id, paper.pages).id
-        trace = Trace(lib)
-        options = {"context_limit": 6} if profile == "compact" else {}
-        start = perf_counter()
         try:
+            key = lib.add_pages(paper.id, paper.id, paper.pages).id
+            trace = Trace(lib)
+            options = {"context_limit": 6} if profile == "compact" else {}
+            start = perf_counter()
             with get_usage_metadata_callback() as usage:
                 # Preserve the original two review stages for paired replay.
                 answer = original().assistant.analyze(
@@ -61,7 +61,7 @@ def run(profile):
                 "qid": case.id,
                 "paper": paper.id,
                 "profile": profile,
-                "model": os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
+                "model": os.getenv("GEMINI_MODEL") or "gemini-3.1-flash-lite",
                 "seconds": perf_counter() - start,
                 "usage": usage.usage_metadata,
                 "pages": trace.pages,
