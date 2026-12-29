@@ -12,17 +12,29 @@ uv sync --locked
 
 For Gemini analysis, create a project-root `.env` from `.env.example` if one does not already exist. Set `GEMINI_API_KEY` to a [Gemini API key](https://aistudio.google.com/apikey). You can also set the process environment directly. Environment variables take precedence. Restart the server after changing keys. The default model is `gemini-3.1-flash-lite`. Override it with `GEMINI_MODEL` using a Gemini model that supports structured output.
 
-Start the FastAPI backend first, then start the Streamlit frontend in a second terminal:
+Start the FastAPI backend first, then start either the React frontend (recommended) or the preserved Streamlit frontend in a second terminal:
 
 ```sh
 uv run --locked python -m researchx.api
 ```
 
+**React + Vite + TypeScript frontend (`frontend/`):**
+
+```sh
+cd frontend
+npm install
+npm run dev
+```
+
+By default Vite serves the React app at `http://127.0.0.1:5173` and proxies `/api`, `/healthz`, and `/readyz` to `http://127.0.0.1:8000` (same-origin in dev/preview, zero CORS setup required). For a cross-origin API deployment, set `VITE_API_BASE_URL` in `frontend/.env` (see `frontend/.env.example`) and add the frontend origin to `RESEARCHX_CORS_ORIGINS` on the FastAPI backend.
+
+**Preserved Streamlit frontend:**
+
 ```sh
 uv run --locked streamlit run app.py
 ```
 
-By default the backend binds to `http://127.0.0.1:8000` (OpenAPI docs at `http://127.0.0.1:8000/docs`, probes at `/healthz` and `/readyz`) and Streamlit binds to `http://127.0.0.1:8501`. Configure the services with environment variables or `.env` (existing environment variables take precedence):
+By default the backend binds to `http://127.0.0.1:8000` (OpenAPI docs at `http://127.0.0.1:8000/docs`, probes at `/healthz` and `/readyz`), the React frontend binds to `http://127.0.0.1:5173` (preview at `http://127.0.0.1:4173`), and Streamlit binds to `http://127.0.0.1:8501`. Configure the backend with environment variables or `.env` (existing environment variables take precedence):
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -101,6 +113,18 @@ library = Library(
 - Run OCR externally for scans and unlock encrypted files before import. Blank pages are flagged. Complex columns, equations, figures and tables may extract imperfectly. Summaries reflect retrieved evidence and can miss details. Quote matching establishes provenance. Model review can still misinterpret evidence.
 
 ## Verification
+
+Frontend checks (`frontend/`):
+
+```sh
+cd frontend
+npm run typecheck
+npm run test
+npm run build
+npm run test:e2e
+```
+
+Backend & Streamlit checks (repository root):
 
 ```sh
 uv run --locked pytest -q
