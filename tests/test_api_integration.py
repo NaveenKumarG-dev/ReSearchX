@@ -124,3 +124,45 @@ def test_client_handles_unavailable_backend():
         assert exc_info.value.code == "BACKEND_UNAVAILABLE"
     finally:
         hc.close()
+
+
+def test_frontend_has_no_direct_backend_imports():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    ui_files = [
+        root / "app.py",
+        root / "researchx" / "ui" / "sidebar.py",
+        root / "researchx" / "ui" / "results.py",
+        root / "researchx" / "ui" / "client.py",
+    ]
+    forbidden_prefixes = (
+        "researchx.library",
+        "researchx.assistant",
+        "researchx.embeddings",
+        "researchx.neural",
+        "researchx.pdf",
+        "researchx.chunking",
+        "researchx.storage",
+        "researchx.lexical",
+        "researchx.retrieval",
+        "researchx.reranking",
+        "researchx.generation",
+        "researchx.planning",
+        "researchx.verification",
+        "researchx.api",
+        "dotenv",
+    )
+    for path in ui_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                assert not node.module.startswith(forbidden_prefixes), (
+                    f"{path.name} imports forbidden backend module {node.module}"
+                )
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith(forbidden_prefixes), (
+                        f"{path.name} imports forbidden backend module {alias.name}"
+                    )
