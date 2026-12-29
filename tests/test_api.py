@@ -466,3 +466,157 @@ def test_concurrent_sessions_and_requests():
         # Clean one session shouldn't affect others
         assert client.delete(f"/api/v1/sessions/{sids[0]}").status_code == 204
         assert client.get("/readyz").json()["active_sessions"] == 7
+
+
+def test_event_loop_responsive_while_session_lock_held_and_evicted():
+    import asyncio
+    import threading
+    import time
+
+    import httpx
+
+    cfg = Settings(load_dotenv_on_start=False, session_ttl_seconds=60, max_sessions=2)
+    app = make_app(settings=cfg)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as ac:
+            s1 = (await ac.post("/api/v1/sessions")).json()["session_id"]
+            s2 = (await ac.post("/api/v1/sessions")).json()["session_id"]
+            # Populate s1 with a real Library so eviction exercises library close path
+            up = await ac.post(
+                f"/api/v1/sessions/{s1}/papers",
+                files=[
+                    (
+                        "files",
+                        ("Held.pdf", pdf("Held session text."), "application/pdf"),
+                    )
+                ],
+            )
+            assert up.status_code == 200
+            # Keep s1 as oldest accessed
+            app.state.sessions._sessions[s1].last_accessed = datetime.now(
+                UTC
+            ) - timedelta(seconds=30)
+            app.state.sessions._sessions[s2].last_accessed = datetime.now(UTC)
+
+            sess1 = app.state.sessions._sessions[s1]
+            # Wrap lib.close to verify deferred close happens once after release
+            closed_count = {"n": 0}
+            orig_close = sess1.library.close
+
+            def tracked_close():
+                closed_count["n"] += 1
+                return orig_close()
+
+            sess1.library.close = tracked_close
+
+            locked = threading.Event()
+            release = threading.Event()
+
+            def hold_session_lock():
+                with sess1.operation(), sess1.lock:
+                    locked.set()
+                    release.wait(timeout=5)
+
+            holder = threading.Thread(target=hold_session_lock)
+            holder.start()
+            assert locked.wait(timeout=2)
+
+            try:
+                t0 = time.perf_counter()
+                h = await asyncio.wait_for(ac.get("/healthz"), timeout=1.0)
+                r = await asyncio.wait_for(ac.get("/readyz"), timeout=1.0)
+                s2_state = await asyncio.wait_for(
+                    ac.get(f"/api/v1/sessions/{s2}"), timeout=1.0
+                )
+                # Trigger max_sessions eviction of s1 while s1.lock is still held!
+                s3_resp = await asyncio.wait_for(
+                    ac.post("/api/v1/sessions"), timeout=1.0
+                )
+                # Also exercise TTL eviction on s2 while s1's worker holds s1.lock
+                app.state.sessions._sessions[s2].last_accessed = datetime.now(
+                    UTC
+                ) - timedelta(seconds=120)
+                r2 = await asyncio.wait_for(ac.get("/readyz"), timeout=1.0)
+                elapsed = time.perf_counter() - t0
+
+                assert h.status_code == 200
+                assert r.status_code == 200
+                assert s2_state.status_code == 200
+                assert s3_resp.status_code == 201
+                assert r2.status_code == 200
+                assert r2.json()["active_sessions"] == 1
+                assert elapsed < 1.0
+                # Deferred close has not run yet while holder is inside operation()
+                assert closed_count["n"] == 0
+                assert sess1.closed is True
+            finally:
+                release.set()
+                holder.join(timeout=2)
+
+            # Deferred close executes exactly once when worker exits operation()
+            assert closed_count["n"] == 1
+            assert (await ac.get(f"/api/v1/sessions/{s1}")).status_code == 404
+
+    asyncio.run(scenario())
+
+
+def test_create_app_loads_dotenv_before_settings_without_overriding(
+    tmp_path, monkeypatch
+):
+    from dotenv import load_dotenv as real_load_dotenv
+
+    from researchx.api import app as api_app
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "GEMINI_MODEL=dotenv-test-model\n"
+        "RESEARCHX_MAX_SESSIONS=11\n"
+        "RESEARCHX_SESSION_TTL_SECONDS=900\n"
+        "GEMINI_API_KEY=dotenv-synthetic-key\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        api_app,
+        "load_dotenv",
+        lambda: real_load_dotenv(dotenv_path=env_file, override=False),
+    )
+    for var in (
+        "GEMINI_MODEL",
+        "RESEARCHX_MAX_SESSIONS",
+        "RESEARCHX_SESSION_TTL_SECONDS",
+        "GEMINI_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    # Case A: settings=None loads .env BEFORE Settings.from_env()
+    app_a = create_app()
+    assert app_a.state.settings.gemini_model == "dotenv-test-model"
+    assert app_a.state.settings.max_sessions == 11
+    assert app_a.state.settings.session_ttl_seconds == 900
+    assert app_a.state.settings.gemini_configured is True
+    with TestClient(app_a) as c:
+        cfg_resp = c.get("/api/v1/config")
+        assert cfg_resp.status_code == 200
+        assert cfg_resp.json()["gemini_model"] == "dotenv-test-model"
+        assert "dotenv-synthetic-key" not in cfg_resp.text
+
+    # Case B: existing process env overrides .env
+    monkeypatch.setenv("GEMINI_MODEL", "env-wins-model")
+    app_b = create_app()
+    assert app_b.state.settings.gemini_model == "env-wins-model"
+    assert app_b.state.settings.max_sessions == 11
+
+    # Case C: explicit Settings wins over .env and respects load_dotenv_on_start=False
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    explicit = Settings(
+        gemini_model="explicit-model", max_sessions=5, load_dotenv_on_start=False
+    )
+    app_c = create_app(settings=explicit)
+    assert app_c.state.settings.gemini_model == "explicit-model"
+    assert app_c.state.settings.max_sessions == 5
+    assert app_c.state.settings.gemini_configured is False

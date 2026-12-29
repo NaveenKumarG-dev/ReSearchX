@@ -21,11 +21,12 @@ from .schemas import (
     PassageDTO,
     SearchRequest,
     SearchResponse,
+    SessionStateResponse,
     TurnDTO,
     UploadFileResult,
     UploadResponse,
 )
-from .sessions import SessionData
+from .sessions import SessionData, SessionManager
 
 
 def _paper_dto(paper: Paper) -> PaperDTO:
@@ -70,13 +71,42 @@ def _append_turn_locked(session: SessionData, turn: TurnDTO, max_turns: int) -> 
     return len(session.turns)
 
 
-def get_papers_sync(session: SessionData) -> tuple[list[PaperDTO], list[str]]:
-    with session.lock:
+def get_session_state_sync(
+    sessions: SessionManager,
+    session_id: str,
+    header_session_id: str | None,
+    ttl_seconds: int,
+) -> SessionStateResponse:
+    sess = sessions.get(session_id, header_session_id)
+    base = sess.to_response(ttl_seconds)
+    with sess.operation(), sess.lock:
+        if sess.closed:
+            raise ApiServiceError(
+                404, "SESSION_NOT_FOUND", "Session was not found or has expired."
+            )
+        paper_count = len(sess.library.papers) if sess.library else 0
+        scope = list(sess.selected_scope)
+        turn_count = len(sess.turns)
+    return SessionStateResponse(
+        **base.model_dump(),
+        paper_count=paper_count,
+        selected_scope=scope,
+        turn_count=turn_count,
+    )
+
+
+def get_papers_sync(
+    sessions: SessionManager, session_id: str, header_session_id: str | None
+) -> tuple[list[PaperDTO], list[str]]:
+    session = sessions.get(session_id, header_session_id)
+    with session.operation(), session.lock:
         return _list_papers_locked(session)
 
 
 def upload_papers_sync(
-    session: SessionData,
+    sessions: SessionManager,
+    session_id: str,
+    header_session_id: str | None,
     files: list[tuple[str, bytes]],
     settings: Settings,
     models: ModelRegistry,
@@ -90,9 +120,10 @@ def upload_papers_sync(
             f"Upload at most {settings.max_files_per_upload} PDF files at once.",
         )
 
+    session = sessions.get(session_id, header_session_id)
     results: list[UploadFileResult] = []
     had_error = False
-    with session.lock:
+    with session.operation(), session.lock:
         if session.closed:
             raise ApiServiceError(
                 404, "SESSION_NOT_FOUND", "Session was not found or has expired."
@@ -166,10 +197,14 @@ def upload_papers_sync(
 
 
 def update_scope_sync(
-    session: SessionData, paper_ids: list[str]
+    sessions: SessionManager,
+    session_id: str,
+    header_session_id: str | None,
+    paper_ids: list[str],
 ) -> tuple[list[str], bool]:
+    session = sessions.get(session_id, header_session_id)
     deduped = list(dict.fromkeys(paper_ids))
-    with session.lock:
+    with session.operation(), session.lock:
         if session.closed:
             raise ApiServiceError(
                 404, "SESSION_NOT_FOUND", "Session was not found or has expired."
@@ -192,9 +227,12 @@ def update_scope_sync(
         return list(session.selected_scope), cleared
 
 
-def clear_papers_sync(session: SessionData) -> None:
+def clear_papers_sync(
+    sessions: SessionManager, session_id: str, header_session_id: str | None
+) -> None:
+    session = sessions.get(session_id, header_session_id)
     lib = None
-    with session.lock:
+    with session.operation(), session.lock:
         lib = session.library
         session.library = None
         session.selected_scope = []
@@ -203,18 +241,26 @@ def clear_papers_sync(session: SessionData) -> None:
         lib.close()
 
 
-def get_turns_sync(session: SessionData) -> list[TurnDTO]:
-    with session.lock:
+def get_turns_sync(
+    sessions: SessionManager, session_id: str, header_session_id: str | None
+) -> list[TurnDTO]:
+    session = sessions.get(session_id, header_session_id)
+    with session.operation(), session.lock:
         return list(session.turns)
 
 
-def clear_turns_sync(session: SessionData) -> None:
-    with session.lock:
+def clear_turns_sync(
+    sessions: SessionManager, session_id: str, header_session_id: str | None
+) -> None:
+    session = sessions.get(session_id, header_session_id)
+    with session.operation(), session.lock:
         session.turns = []
 
 
 def search_passages_sync(
-    session: SessionData,
+    sessions: SessionManager,
+    session_id: str,
+    header_session_id: str | None,
     req: SearchRequest,
     settings: Settings,
     models: ModelRegistry,
@@ -223,135 +269,145 @@ def search_passages_sync(
     if not query_text:
         raise ApiServiceError(400, "EMPTY_QUERY", "Enter a search term.")
 
-    with session.lock:
-        if session.closed:
-            raise ApiServiceError(
-                404, "SESSION_NOT_FOUND", "Session was not found or has expired."
-            )
-        scope = _resolve_scope_locked(session, req.paper_ids)
-        deep = req.ranking == "MiniLM-L12"
-        if deep and len(scope) != 1:
-            raise ApiServiceError(
-                400,
-                "INVALID_RANKING_SCOPE",
-                "MiniLM-L12 is available only when a single paper is selected.",
-            )
-        depth = 32 if deep else DEPTH
-        lib = session.library
-        assert lib is not None
-        candidates = lib.search([query_text], scope, limit=max(depth, req.limit))
+    session = sessions.get(session_id, header_session_id)
+    with session.operation():
+        with session.lock:
+            if session.closed:
+                raise ApiServiceError(
+                    404, "SESSION_NOT_FOUND", "Session was not found or has expired."
+                )
+            scope = _resolve_scope_locked(session, req.paper_ids)
+            deep = req.ranking == "MiniLM-L12"
+            if deep and len(scope) != 1:
+                raise ApiServiceError(
+                    400,
+                    "INVALID_RANKING_SCOPE",
+                    "MiniLM-L12 is available only when a single paper is selected.",
+                )
+            depth = 32 if deep else DEPTH
+            lib = session.library
+            assert lib is not None
+            candidates = lib.search([query_text], scope, limit=max(depth, req.limit))
 
-    warning: str | None = None
-    if req.ranking != "Hybrid only" and len(candidates) > 1:
-        try:
-            ranker = models.reranker(L12 if deep else L6)
-            candidates = rerank(
-                ranker,
-                query_text,
-                candidates,
-                ordering=z_fusion_order if deep else search_order,
-                depth=depth,
-            )
-        except Exception:  # noqa: BLE001 - optional model, preserve hybrid results
-            warning = (
-                "MiniLM unavailable. Showing hybrid results. "
-                "Check the model download or disable reranking."
-            )
+        warning: str | None = None
+        if req.ranking != "Hybrid only" and len(candidates) > 1:
+            try:
+                ranker = models.reranker(L12 if deep else L6)
+                candidates = rerank(
+                    ranker,
+                    query_text,
+                    candidates,
+                    ordering=z_fusion_order if deep else search_order,
+                    depth=depth,
+                )
+            except Exception:  # noqa: BLE001 - optional model, preserve hybrid results
+                warning = (
+                    "MiniLM unavailable. Showing hybrid results. "
+                    "Check the model download or disable reranking."
+                )
 
-    passages = [
-        PassageDTO(
-            paper_id=str(doc.metadata["id"]),
-            name=str(doc.metadata["name"]),
-            page=int(doc.metadata["page"]),
-            text=doc.page_content,
-            score=float(doc.metadata["score"]) if "score" in doc.metadata else None,
+        passages = [
+            PassageDTO(
+                paper_id=str(doc.metadata["id"]),
+                name=str(doc.metadata["name"]),
+                page=int(doc.metadata["page"]),
+                text=doc.page_content,
+                score=float(doc.metadata["score"]) if "score" in doc.metadata else None,
+            )
+            for doc in candidates[: req.limit]
+        ]
+        turn = TurnDTO(
+            mode="Search", question=query_text, results=passages, warning=warning
         )
-        for doc in candidates[: req.limit]
-    ]
-    turn = TurnDTO(
-        mode="Search", question=query_text, results=passages, warning=warning
-    )
-    with session.lock:
-        if session.closed:
-            raise ApiServiceError(
-                404, "SESSION_NOT_FOUND", "Session was not found or has expired."
+        with session.lock:
+            if session.closed:
+                raise ApiServiceError(
+                    404, "SESSION_NOT_FOUND", "Session was not found or has expired."
+                )
+            turn_count = _append_turn_locked(
+                session, turn, settings.max_turns_per_session
             )
-        turn_count = _append_turn_locked(session, turn, settings.max_turns_per_session)
     return SearchResponse(turn=turn, turn_count=turn_count, warning=warning)
 
 
 def analyze_papers_sync(
-    session: SessionData,
+    sessions: SessionManager,
+    session_id: str,
+    header_session_id: str | None,
     req: AnalyzeRequest,
     settings: Settings,
     llm_factory: Callable[[], Any] | None = None,
 ) -> AnalyzeResponse:
     query_text = req.question.strip()
-    with session.lock:
-        if session.closed:
-            raise ApiServiceError(
-                404, "SESSION_NOT_FOUND", "Session was not found or has expired."
+    session = sessions.get(session_id, header_session_id)
+    with session.operation():
+        with session.lock:
+            if session.closed:
+                raise ApiServiceError(
+                    404, "SESSION_NOT_FOUND", "Session was not found or has expired."
+                )
+            scope = _resolve_scope_locked(session, req.paper_ids)
+            if req.mode == "Compare" and len(scope) < 2:
+                raise ApiServiceError(
+                    400, "INVALID_SCOPE", "Select at least two papers to compare."
+                )
+            if len(scope) > settings.max_analysis_papers:
+                raise ApiServiceError(
+                    400,
+                    "INVALID_SCOPE",
+                    "Select at most eight papers for analysis. Search supports all indexed papers.",
+                )
+            if req.mode == "Ask" and not query_text:
+                raise ApiServiceError(400, "EMPTY_QUERY", "Enter a research question.")
+            history = (
+                [
+                    {
+                        "request": t.question or t.mode,
+                        "answer": [f.statement for f in t.answer.findings][:8],
+                    }
+                    for t in session.turns
+                    if t.answer is not None
+                ]
+                if req.mode == "Ask"
+                else []
             )
-        scope = _resolve_scope_locked(session, req.paper_ids)
-        if req.mode == "Compare" and len(scope) < 2:
-            raise ApiServiceError(
-                400, "INVALID_SCOPE", "Select at least two papers to compare."
-            )
-        if len(scope) > settings.max_analysis_papers:
-            raise ApiServiceError(
-                400,
-                "INVALID_SCOPE",
-                "Select at most eight papers for analysis. Search supports all indexed papers.",
-            )
-        if req.mode == "Ask" and not query_text:
-            raise ApiServiceError(400, "EMPTY_QUERY", "Enter a research question.")
-        history = (
-            [
-                {
-                    "request": t.question or t.mode,
-                    "answer": [f.statement for f in t.answer.findings][:8],
-                }
-                for t in session.turns
-                if t.answer is not None
-            ]
-            if req.mode == "Ask"
-            else []
+            lib = session.library
+            assert lib is not None
+
+        try:
+            model = llm_factory() if llm_factory is not None else None
+            answer = analyze(lib, scope, req.mode, query_text, history, model=model)
+        except LibraryError:
+            raise
+        except ApiServiceError:
+            raise
+        except Exception as exc:
+            raise map_provider_error(exc) from exc
+
+        answer_dto = AnswerDTO(
+            findings=[
+                FindingDTO(
+                    topic=f.topic,
+                    statement=f.statement,
+                    sources=[
+                        CitationDTO(
+                            name=s.name, page=s.page, quote=s.quote, passage=s.passage
+                        )
+                        for s in f.sources
+                    ],
+                )
+                for f in answer.findings
+            ],
+            missing=list(answer.missing),
+            rejected=answer.rejected,
         )
-        lib = session.library
-        assert lib is not None
-
-    try:
-        model = llm_factory() if llm_factory is not None else None
-        answer = analyze(lib, scope, req.mode, query_text, history, model=model)
-    except LibraryError:
-        raise
-    except ApiServiceError:
-        raise
-    except Exception as exc:
-        raise map_provider_error(exc) from exc
-
-    answer_dto = AnswerDTO(
-        findings=[
-            FindingDTO(
-                topic=f.topic,
-                statement=f.statement,
-                sources=[
-                    CitationDTO(
-                        name=s.name, page=s.page, quote=s.quote, passage=s.passage
-                    )
-                    for s in f.sources
-                ],
+        turn = TurnDTO(mode=req.mode, question=query_text, answer=answer_dto)
+        with session.lock:
+            if session.closed:
+                raise ApiServiceError(
+                    404, "SESSION_NOT_FOUND", "Session was not found or has expired."
+                )
+            turn_count = _append_turn_locked(
+                session, turn, settings.max_turns_per_session
             )
-            for f in answer.findings
-        ],
-        missing=list(answer.missing),
-        rejected=answer.rejected,
-    )
-    turn = TurnDTO(mode=req.mode, question=query_text, answer=answer_dto)
-    with session.lock:
-        if session.closed:
-            raise ApiServiceError(
-                404, "SESSION_NOT_FOUND", "Session was not found or has expired."
-            )
-        turn_count = _append_turn_locked(session, turn, settings.max_turns_per_session)
     return AnalyzeResponse(turn=turn, turn_count=turn_count)

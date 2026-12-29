@@ -39,6 +39,7 @@ from .service import (
     clear_papers_sync,
     clear_turns_sync,
     get_papers_sync,
+    get_session_state_sync,
     get_turns_sync,
     search_passages_sync,
     update_scope_sync,
@@ -48,6 +49,16 @@ from .sessions import SessionManager
 
 _REQ_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _READ_CHUNK = 1024 * 1024
+
+
+def _readiness_sync(sessions: SessionManager, cfg: Settings) -> ReadinessResponse:
+    return ReadinessResponse(
+        active_sessions=sessions.count(),
+        max_sessions=cfg.max_sessions,
+        gemini_configured=cfg.gemini_configured,
+        embed_cache_exists=(CACHE_ROOT / "embed").is_dir(),
+        rank_cache_exists=(CACHE_ROOT / "rank").is_dir(),
+    )
 
 
 async def _read_upload_bounded(upload: UploadFile, max_bytes: int) -> bytes:
@@ -78,9 +89,15 @@ def create_app(
     models: ModelRegistry | None = None,
     llm_factory: Callable[[], Any] | None = None,
 ) -> FastAPI:
-    cfg = settings or Settings.from_env()
-    if cfg.load_dotenv_on_start:
+    if settings is None:
+        # Load .env before reading Settings so .env values apply without overriding
+        # explicit process environment variables (load_dotenv defaults to override=False).
         load_dotenv()
+        cfg = Settings.from_env()
+    else:
+        cfg = settings
+        if cfg.load_dotenv_on_start:
+            load_dotenv()
     registry = models or ModelRegistry()
     sessions = SessionManager(
         ttl_seconds=cfg.session_ttl_seconds,
@@ -90,7 +107,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
-        sessions.close_all()
+        await anyio.to_thread.run_sync(sessions.close_all)
 
     app = FastAPI(
         title="ReSearchX API",
@@ -139,13 +156,7 @@ def create_app(
 
     @app.get("/readyz", response_model=ReadinessResponse, tags=["system"])
     async def readyz():
-        return ReadinessResponse(
-            active_sessions=sessions.count(),
-            max_sessions=cfg.max_sessions,
-            gemini_configured=cfg.gemini_configured,
-            embed_cache_exists=(CACHE_ROOT / "embed").is_dir(),
-            rank_cache_exists=(CACHE_ROOT / "rank").is_dir(),
-        )
+        return await anyio.to_thread.run_sync(_readiness_sync, sessions, cfg)
 
     @app.get(
         "/api/v1/config", response_model=PublicConfigResponse, tags=["configuration"]
@@ -172,8 +183,11 @@ def create_app(
         tags=["sessions"],
     )
     async def create_session():
-        sess = sessions.create()
-        return sess.to_response(cfg.session_ttl_seconds)
+        def _create():
+            sess = sessions.create()
+            return sess.to_response(cfg.session_ttl_seconds)
+
+        return await anyio.to_thread.run_sync(_create)
 
     @app.get(
         "/api/v1/sessions/{session_id}",
@@ -184,17 +198,12 @@ def create_app(
         session_id: str,
         x_session_id: Annotated[str | None, Header()] = None,
     ):
-        sess = sessions.get(session_id, x_session_id)
-        base = sess.to_response(cfg.session_ttl_seconds)
-        with sess.lock:
-            paper_count = len(sess.library.papers) if sess.library else 0
-            scope = list(sess.selected_scope)
-            turn_count = len(sess.turns)
-        return SessionStateResponse(
-            **base.model_dump(),
-            paper_count=paper_count,
-            selected_scope=scope,
-            turn_count=turn_count,
+        return await anyio.to_thread.run_sync(
+            get_session_state_sync,
+            sessions,
+            session_id,
+            x_session_id,
+            cfg.session_ttl_seconds,
         )
 
     @app.delete(
@@ -206,9 +215,7 @@ def create_app(
         session_id: str,
         x_session_id: Annotated[str | None, Header()] = None,
     ):
-        # Validate header consistency if supplied
-        sessions.get(session_id, x_session_id)
-        await anyio.to_thread.run_sync(sessions.delete, session_id)
+        await anyio.to_thread.run_sync(sessions.delete, session_id, x_session_id)
         return Response(status_code=204)
 
     @app.get(
@@ -220,8 +227,9 @@ def create_app(
         session_id: str,
         x_session_id: Annotated[str | None, Header()] = None,
     ):
-        sess = sessions.get(session_id, x_session_id)
-        papers, scope = await anyio.to_thread.run_sync(get_papers_sync, sess)
+        papers, scope = await anyio.to_thread.run_sync(
+            get_papers_sync, sessions, session_id, x_session_id
+        )
         return PapersResponse(papers=papers, selected_scope=scope)
 
     @app.post(
@@ -234,7 +242,6 @@ def create_app(
         files: list[UploadFile] = File(...),  # noqa: B008
         x_session_id: Annotated[str | None, Header()] = None,
     ):
-        sess = sessions.get(session_id, x_session_id)
         if not files:
             raise ApiServiceError(400, "NO_FILES", "Upload at least one PDF file.")
         if len(files) > cfg.max_files_per_upload:
@@ -245,6 +252,8 @@ def create_app(
                 "TOO_MANY_FILES",
                 f"Upload at most {cfg.max_files_per_upload} PDF files at once.",
             )
+        # Validate session exists/matches before buffering uploads
+        await anyio.to_thread.run_sync(sessions.get, session_id, x_session_id)
         payloads: list[tuple[str, bytes]] = []
         for idx, item in enumerate(files):
             try:
@@ -255,7 +264,13 @@ def create_app(
                 raise
             payloads.append((item.filename or "paper.pdf", data))
         return await anyio.to_thread.run_sync(
-            upload_papers_sync, sess, payloads, cfg, registry
+            upload_papers_sync,
+            sessions,
+            session_id,
+            x_session_id,
+            payloads,
+            cfg,
+            registry,
         )
 
     @app.put(
@@ -268,9 +283,8 @@ def create_app(
         req: ScopeUpdateRequest,
         x_session_id: Annotated[str | None, Header()] = None,
     ):
-        sess = sessions.get(session_id, x_session_id)
         selected_scope, cleared = await anyio.to_thread.run_sync(
-            update_scope_sync, sess, req.paper_ids
+            update_scope_sync, sessions, session_id, x_session_id, req.paper_ids
         )
         return ScopeUpdateResponse(selected_scope=selected_scope, turns_cleared=cleared)
 
@@ -283,8 +297,9 @@ def create_app(
         session_id: str,
         x_session_id: Annotated[str | None, Header()] = None,
     ):
-        sess = sessions.get(session_id, x_session_id)
-        await anyio.to_thread.run_sync(clear_papers_sync, sess)
+        await anyio.to_thread.run_sync(
+            clear_papers_sync, sessions, session_id, x_session_id
+        )
         return Response(status_code=204)
 
     @app.get(
@@ -296,8 +311,9 @@ def create_app(
         session_id: str,
         x_session_id: Annotated[str | None, Header()] = None,
     ):
-        sess = sessions.get(session_id, x_session_id)
-        turns = await anyio.to_thread.run_sync(get_turns_sync, sess)
+        turns = await anyio.to_thread.run_sync(
+            get_turns_sync, sessions, session_id, x_session_id
+        )
         return TurnsResponse(turns=turns)
 
     @app.delete(
@@ -309,8 +325,9 @@ def create_app(
         session_id: str,
         x_session_id: Annotated[str | None, Header()] = None,
     ):
-        sess = sessions.get(session_id, x_session_id)
-        await anyio.to_thread.run_sync(clear_turns_sync, sess)
+        await anyio.to_thread.run_sync(
+            clear_turns_sync, sessions, session_id, x_session_id
+        )
         return Response(status_code=204)
 
     @app.post(
@@ -323,9 +340,8 @@ def create_app(
         req: SearchRequest,
         x_session_id: Annotated[str | None, Header()] = None,
     ):
-        sess = sessions.get(session_id, x_session_id)
         return await anyio.to_thread.run_sync(
-            search_passages_sync, sess, req, cfg, registry
+            search_passages_sync, sessions, session_id, x_session_id, req, cfg, registry
         )
 
     @app.post(
@@ -338,9 +354,14 @@ def create_app(
         req: AnalyzeRequest,
         x_session_id: Annotated[str | None, Header()] = None,
     ):
-        sess = sessions.get(session_id, x_session_id)
         return await anyio.to_thread.run_sync(
-            analyze_papers_sync, sess, req, cfg, llm_factory
+            analyze_papers_sync,
+            sessions,
+            session_id,
+            x_session_id,
+            req,
+            cfg,
+            llm_factory,
         )
 
     return app

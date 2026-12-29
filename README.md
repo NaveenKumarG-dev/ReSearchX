@@ -12,9 +12,28 @@ uv sync --locked
 
 For Gemini analysis, create a project-root `.env` from `.env.example` if one does not already exist. Set `GEMINI_API_KEY` to a [Gemini API key](https://aistudio.google.com/apikey). You can also set the process environment directly. Environment variables take precedence. Restart the server after changing keys. The default model is `gemini-3.1-flash-lite`. Override it with `GEMINI_MODEL` using a Gemini model that supports structured output.
 
+Start the FastAPI backend first, then start the Streamlit frontend in a second terminal:
+
+```sh
+uv run --locked python -m researchx.api
+```
+
 ```sh
 uv run --locked streamlit run app.py
 ```
+
+By default the backend binds to `http://127.0.0.1:8000` (OpenAPI docs at `http://127.0.0.1:8000/docs`, probes at `/healthz` and `/readyz`) and Streamlit binds to `http://127.0.0.1:8501`. Configure the services with environment variables or `.env` (existing environment variables take precedence):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `RESEARCHX_API_URL` | `http://127.0.0.1:8000` | Backend base URL used by the Streamlit client |
+| `RESEARCHX_API_HOST` | `127.0.0.1` | Host interface for FastAPI/Uvicorn |
+| `RESEARCHX_API_PORT` | `8000` | Port for FastAPI/Uvicorn |
+| `RESEARCHX_CORS_ORIGINS` | *(empty)* | Optional comma-separated allowed browser origins |
+| `RESEARCHX_SESSION_TTL_SECONDS` | `3600` | Idle session expiry timeout in seconds |
+| `RESEARCHX_MAX_SESSIONS` | `64` | Maximum concurrent in-memory sessions before LRU eviction |
+| `GEMINI_API_KEY` | *(unset)* | Gemini key (backend only; never exposed to the frontend) |
+| `GEMINI_MODEL` | `gemini-3.1-flash-lite` | Override Gemini model supporting structured output |
 
 Open [the reading room](http://127.0.0.1:8501). Add PDFs in the sidebar and choose **Index papers**. The first import downloads the quantized BGE model from Hugging Face into `.cache/embed`. Later searches use the local copy. If a download was interrupted, clear that model cache and retry.
 
@@ -30,18 +49,25 @@ Open a citation to see the quote and its surrounding passage. Page numbers count
 
 ## Architecture
 
-The application keeps its existing ResearchX package name. The Streamlit entry point and evaluation commands use the same domain code.
+The application keeps its existing ResearchX package name. Business services run in a FastAPI backend (`researchx/api/`) while the Streamlit frontend (`app.py`, `researchx/ui/*`) communicates strictly over versioned HTTP contracts via `researchx/ui/client.py`. Evaluation commands continue to import the domain core directly.
 
 | Module under `researchx/` | Responsibility |
 | --- | --- |
+| `api/` | FastAPI app factory, `Settings`, Pydantic v2 contracts, thread-safe `ModelRegistry`, isolated `SessionManager`, sanitized error mapping, non-blocking worker offloading, and Uvicorn runner |
 | `domain.py`, `library.py` | Domain records and protocols, session locking and the public add/search/close API |
 | `pdf.py`, `chunking.py`, `ingestion.py` | Parse PDFs, split pages, validate imports and publish metadata after transactional indexing |
 | `embeddings.py`, `storage.py`, `lexical.py` | Prefixed FastEmbed queries, SQLite vectors and a session-local scoped BM25 index |
 | `retrieval.py`, `reranking.py`, `neural.py` | Candidate selection and weighted rank fusion, then diversity, phrase boosts and scope balancing |
 | `assistant.py`, `planning.py` | LangChain orchestration, history resolution, complementary searches and context budgets |
 | `generation.py`, `schemas.py`, `verification.py` | Gemini provider, structured models, citation resolution, claim review and percentage checks |
-| `ui/sidebar.py`, `ui/results.py`, root `app.py` | Import controls, evidence views and notes export, workspace state and requests |
+| `ui/client.py`, `ui/sidebar.py`, `ui/results.py`, root `app.py` | Typed HTTP client, import controls, evidence views and notes export, workspace state and requests |
 | Root `evaluation/` | QASPER reader, search experiments, live trials, judge, paired statistics and charts |
+
+### Migration highlights
+
+- **API surface**: `/healthz`, `/readyz`, `/api/v1/config`, `/api/v1/sessions`, `/api/v1/sessions/{id}/papers`, `/scope`, `/turns`, `/search`, and `/analyze`, with `X-Session-Id` consistency checks and `X-Request-ID` tracing.
+- **Session isolation**: Each session gets a canonical UUID and its own in-memory `Library`, selected scope, and turn history (capped at 20). Idle TTL and max-session eviction run without blocking active workers or the event loop.
+- **Decoupled frontend**: Streamlit has zero direct imports of domain modules, model loaders, or `GEMINI_API_KEY`. If the backend restarts or a session expires, the UI recovers by creating a fresh session and notifying the user.
 
 1. SHA-256 identifies duplicate files. Each page is split independently into passages of up to 1,050 characters with a target overlap of 160. The library publishes 384-dimensional BGE-small-en-v1.5 vectors and term postings together. Failed writes roll back both indexes.
 2. Gemini resolves follow-ups into standalone questions and generates up to three complementary searches. Other analysis modes add queries for methodology, evaluation and limitations.
@@ -68,10 +94,10 @@ library = Library(
 
 ## Data handling and limits
 
-- The server binds to localhost. PDFs, indexes and conversation state are session-local in memory. Reloading can reset them. Model files are cached on disk. Downloaded notes remain wherever you save them.
-- Search and embedding run locally. Analysis sends the request, relevant history, filenames and retrieved text to Google. Use only papers you are authorized to share. A request can make two or three Gemini calls plus retries, subject to API billing and quotas.
+- Both services bind to localhost by default. Sessions, PDFs, indexes and conversation state are in-memory inside the FastAPI process (single-worker deployment). Restarting the backend or reloading the browser can clear them. Model files are cached on disk. Downloaded notes remain wherever you save them.
+- Search and embedding run locally on the API server. Analysis sends the request, relevant history, filenames and retrieved text to Google. Use only papers you are authorized to share. A request can make two or three Gemini calls plus retries, subject to API billing and quotas.
 - Keep secrets out of source control, disable external tracing for private work and rotate exposed keys. Use trusted PDFs. This local application does not sandbox parsers or provide multi-user authentication.
-- Up to 20 papers per session, 30 MB, 300 pages and 1,500 passages per paper. Select up to eight for synthesis. The English embedding model is optimized for English text. Exact vector scans suit small libraries.
+- Up to 64 concurrent sessions (configurable via `RESEARCHX_MAX_SESSIONS`), 20 papers per session, 20 files per upload request, 30 MB per PDF, 300 pages, 2,000,000 extracted characters and 1,500 passages per paper. Select up to eight for synthesis. The English embedding model is optimized for English text. Exact vector scans suit small libraries.
 - Run OCR externally for scans and unlock encrypted files before import. Blank pages are flagged. Complex columns, equations, figures and tables may extract imperfectly. Summaries reflect retrieved evidence and can miss details. Quote matching establishes provenance. Model review can still misinterpret evidence.
 
 ## Verification
