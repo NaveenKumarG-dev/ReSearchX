@@ -78,4 +78,4 @@ Combined recall at five stayed .593 for one paper and .460 for four. At ten it s
 - The improvement applies to Search with MiniLM enabled. Hybrid-only fallback, the Gemini planner, balanced Ask retrieval, summaries, comparisons, gap analysis and citation verification remain unchanged. The [previous controlled Ask test](RERANKING.md) found that reranking its context did not improve faithfulness. This study makes no claim of improved answer quality.
 - Remaining limits include evidence outside the 16-candidate shortlist, competing papers under ambiguous queries, multi-paragraph answer coverage and extraction quality. A defensible follow-up would require annotated multi-paper questions and physical PDF evidence to validate any broader context expansion.
 
-[Reproduction commands](README.md#retrieval-root-cause-analysis)
+[Reproduction commands](docs/benchmarks.md#retrieval-root-cause-analysis)

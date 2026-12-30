@@ -70,4 +70,4 @@ The writer and reviewer use Gemini 3.1 Flash-Lite. A separate Gemini 3.5 Flash-L
 
 The judge gave the same baseline 26–31 supported findings across comparison batches, a larger spread than any observed change. It consistently marked 12 of 16 baseline answers fully supported. This is a small model-judged pilot with correlated findings and stochastic generation. No quality gain in faithfulness has been demonstrated. A better next experiment would freeze independent human claim labels and separately measure omissions, false assertions and abstentions, including unanswerable questions. Until then the existing quotation checks, reviewer and percentage guard remain in effect.
 
-[Reproduction instructions](README.md#reproduce-the-reranking-and-faithfulness-comparison) · [Original evaluation](EVALUATION.md)
+[Reproduction instructions](docs/benchmarks.md#reproduce-the-reranking-and-faithfulness-comparison) · [Original evaluation](EVALUATION.md)
