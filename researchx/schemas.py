@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -25,6 +26,22 @@ class Draft(BaseModel):
 
 class Review(BaseModel):
     supported_indices: list[int]
+
+
+class GapDecision(BaseModel):
+    index: int
+    classification: Literal[
+        "reported_limitation",
+        "unanswered_author_plan",
+        "distinct_proposed_experiment",
+        "already_reported",
+        "not_a_gap",
+        "insufficient_evidence",
+    ]
+
+
+class GapReview(BaseModel):
+    decisions: list[GapDecision]
 
 
 @dataclass(frozen=True)

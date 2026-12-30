@@ -5,7 +5,7 @@ TASKS = {
     "Ask": "Answer the question directly. Break complex results into short, precise claims.",
     "Summarize": "Summarize each paper separately. Prioritize the requested focus. Give each distinct method or training objective its own direct supporting quotation. Never combine different papers in a finding.",
     "Compare": "Each claim must be a complete paired comparison with direct evidence from at least two different original papers in that same claim. Name both subjects. Never split the sides into separate claims or use a related-work description in place of the original paper. Avoid ranking incomparable experiments.",
-    "Research gaps": "Distinguish explicit limitations from possible gaps in this collection. Pair each proposed direction with a concrete experiment. Label hypotheses. Never claim global novelty.",
+    "Research gaps": "Distinguish reported limitations and author plans from your own proposals. Before proposing an experiment, check whether any supplied paper already ran it. A repeat, rephrased ablation, or completed baseline is not a new direction. A meaningful extension must specify what changes, such as the dataset, intervention or evaluation. Label proposals explicitly and avoid global novelty claims. If the focus asks only for reported limitations or plans, omit your own proposals. Omit uncertain suggestions and return at most eight findings.",
 }
 FACETS = [
     "abstract motivation approach methodology architecture",
