@@ -95,6 +95,65 @@ def test_health_ready_config_and_no_secrets(monkeypatch):
         assert "SUPER-SECRET-TOKEN-12345" not in c.text
 
 
+def test_upload_batch_limit_applies_before_multipart_parsing():
+    app = make_app(
+        settings=Settings(load_dotenv_on_start=False, max_upload_request_bytes=2048)
+    )
+    with TestClient(app) as client:
+        sid = client.post("/api/v1/sessions").json()["session_id"]
+        # More than the request limit, including when the body is delivered in chunks.
+        response = client.post(
+            f"/api/v1/sessions/{sid}/papers",
+            content=iter([b"x" * 1024, b"y" * 1025]),
+            headers={"Content-Type": "multipart/form-data; boundary=test"},
+        )
+        assert response.status_code == 413
+        assert response.json()["error"]["code"] == "UPLOAD_BATCH_TOO_LARGE"
+        assert client.get(f"/api/v1/sessions/{sid}/papers").json()["papers"] == []
+
+
+def test_cross_site_browser_writes_are_rejected():
+    app = make_app()
+    with TestClient(app) as client:
+        for origin in (
+            "https://attacker.example",
+            "null",
+            "http://localhost.attacker.example",
+        ):
+            response = client.post("/api/v1/sessions", headers={"Origin": origin})
+            assert response.status_code == 403
+            assert response.json()["error"]["code"] == "UNTRUSTED_ORIGIN"
+        assert client.get("/readyz").json()["active_sessions"] == 0
+        assert (
+            client.post(
+                "/api/v1/sessions", headers={"Origin": "http://127.0.0.1:5173"}
+            ).status_code
+            == 201
+        )
+        assert client.post("/api/v1/sessions").status_code == 201
+
+    configured = make_app(
+        settings=Settings(
+            load_dotenv_on_start=False, allowed_origins=("https://trusted.example",)
+        )
+    )
+    with TestClient(configured) as client:
+        assert (
+            client.post(
+                "/api/v1/sessions", headers={"Origin": "https://trusted.example"}
+            ).status_code
+            == 201
+        )
+
+
+def test_launcher_rejects_network_binding(monkeypatch):
+    from researchx.api.__main__ import main
+
+    monkeypatch.setenv("RESEARCHX_API_HOST", "0.0.0.0")
+    with pytest.raises(ValueError, match="loopback"):
+        main()
+
+
 def test_openapi_schema_contract():
     app = make_app()
     spec = app.openapi()

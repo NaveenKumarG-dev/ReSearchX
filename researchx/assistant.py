@@ -58,4 +58,5 @@ def analyze(
     chain = RunnableLambda(retrieve) | RunnablePassthrough.assign(draft=writer)
     result = chain.invoke(searches)
     docs, draft = result["documents"], result["draft"]
-    return post_filter(verify(model, docs, draft, names, progress), names)
+    checked = verify(model, docs, draft, names, progress, mode=mode, focus=query)
+    return post_filter(checked, names)

@@ -1,15 +1,20 @@
 """FastAPI application factory and HTTP routes for ReSearchX."""
 
+import asyncio
+import ipaddress
 import re
+from collections import deque
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import anyio
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Header, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.responses import JSONResponse
 
 from researchx.embeddings import CACHE_ROOT
 from researchx.planning import TASKS
@@ -49,6 +54,138 @@ from .sessions import SessionManager
 
 _REQ_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _READ_CHUNK = 1024 * 1024
+
+
+def _trusted_browser_origin(origin: str, configured: tuple[str, ...]) -> bool:
+    """Reject browser-originated writes from unrelated websites.
+
+    Requests without Origin are handled separately for non-browser local clients.
+    This is not authentication and does not protect against local processes.
+    """
+    if origin in configured:
+        return True
+    try:
+        url = urlsplit(origin)
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username is not None
+            or url.password is not None
+            or url.path
+            or url.query
+            or url.fragment
+        ):
+            return False
+        # Accessing port also validates malformed or out-of-range ports.
+        _ = url.port
+        if url.hostname.lower() == "localhost":
+            return True
+        return ipaddress.ip_address(url.hostname).is_loopback
+    except ValueError:
+        return False
+
+
+class BrowserOriginMiddleware:
+    """Limit cross-site browser writes while preserving non-browser clients."""
+
+    def __init__(self, app, *, allowed_origins: tuple[str, ...]):
+        self.app = app
+        self.allowed_origins = allowed_origins
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] in {
+            "POST",
+            "PUT",
+            "DELETE",
+            "PATCH",
+        }:
+            origins = [
+                value for name, value in scope["headers"] if name.lower() == b"origin"
+            ]
+            if origins and (
+                len(origins) != 1
+                or not _trusted_browser_origin(
+                    origins[0].decode("latin-1"), self.allowed_origins
+                )
+            ):
+                response = JSONResponse(
+                    status_code=403,
+                    content={
+                        "error": {
+                            "code": "UNTRUSTED_ORIGIN",
+                            "message": "Browser origin is not allowed.",
+                            "request_id": None,
+                        }
+                    },
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+class UploadLimitMiddleware:
+    """Bound multipart bodies before Starlette parses or spools them to disk."""
+
+    def __init__(self, app, *, max_bytes: int, max_concurrent: int):
+        self.app = app
+        self.max_bytes = max_bytes
+        self.slots = asyncio.Semaphore(max_concurrent)
+
+    async def __call__(self, scope, receive, send):
+        if not (
+            scope["type"] == "http"
+            and scope["method"] == "POST"
+            and re.fullmatch(r"/api/v1/sessions/[^/]+/papers", scope["path"])
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        async with self.slots:
+            messages = deque()
+            size = 0
+            try:
+                async with asyncio.timeout(120):
+                    while True:
+                        message = await receive()
+                        if message["type"] == "http.disconnect":
+                            return
+                        size += len(message.get("body", b""))
+                        if size > self.max_bytes:
+                            response = JSONResponse(
+                                status_code=413,
+                                content={
+                                    "error": {
+                                        "code": "UPLOAD_BATCH_TOO_LARGE",
+                                        "message": "Upload batch exceeds the server request limit. Upload fewer files at once.",
+                                        "request_id": None,
+                                    }
+                                },
+                            )
+                            await response(scope, receive, send)
+                            return
+                        messages.append(message)
+                        if not message.get("more_body", False):
+                            break
+            except TimeoutError:
+                response = JSONResponse(
+                    status_code=408,
+                    content={
+                        "error": {
+                            "code": "UPLOAD_TIMEOUT",
+                            "message": "Upload took too long. Try fewer files.",
+                            "request_id": None,
+                        }
+                    },
+                )
+                await response(scope, receive, send)
+                return
+
+            async def replay():
+                if messages:
+                    return messages.popleft()
+                return await receive()
+
+            await self.app(scope, replay, send)
 
 
 def _readiness_sync(sessions: SessionManager, cfg: Settings) -> ReadinessResponse:
@@ -128,6 +265,12 @@ def create_app(
     app.state.settings = cfg
     app.state.models = registry
     app.state.sessions = sessions
+    app.add_middleware(
+        UploadLimitMiddleware,
+        max_bytes=cfg.max_upload_request_bytes,
+        max_concurrent=cfg.max_concurrent_uploads,
+    )
+    app.add_middleware(BrowserOriginMiddleware, allowed_origins=cfg.allowed_origins)
 
     if cfg.allowed_origins:
         app.add_middleware(
@@ -167,6 +310,7 @@ def create_app(
             analysis_tasks=dict(TASKS),
             ranking_options=["MiniLM-L6", "MiniLM-L12", "Hybrid only"],
             max_upload_bytes=cfg.max_upload_bytes,
+            max_upload_request_bytes=cfg.max_upload_request_bytes,
             max_files_per_upload=cfg.max_files_per_upload,
             max_papers_per_session=cfg.max_papers_per_session,
             max_analysis_papers=cfg.max_analysis_papers,

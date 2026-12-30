@@ -148,10 +148,18 @@ def resolve(claim, docs):
     return Finding(claim.topic, claim.statement, tuple(citations))
 
 
-def verify(model, docs, draft, names, progress):
-    valid = [
-        (i, c, f) for i, c in enumerate(draft.claims, 1) if (f := resolve(c, docs))
-    ]
+def verify(model, docs, draft, names, progress, *, mode="Ask", focus=""):
+    valid = []
+    for i, claim in enumerate(draft.claims, 1):
+        finding = resolve(claim, docs)
+        if not finding:
+            continue
+        papers = {source.name for source in finding.sources}
+        if mode == "Compare" and len(papers) < 2:
+            continue
+        if mode == "Summarize" and len(papers) != 1:
+            continue
+        valid.append((i, claim, finding))
     findings = []
     if valid:
         if progress:
@@ -159,14 +167,22 @@ def verify(model, docs, draft, names, progress):
         review = structured(
             model,
             Review,
-            """Audit each numbered claim against its quotes alone.
+            """Audit each numbered claim independently against only its own quotes.
+Reject off-topic findings even if true. The focus specifies the requested subject, not evidence.
+Check every clause in the topic and statement. Reject the whole claim if even one method,
+training objective, result or causal explanation lacks direct evidence. Do not fill gaps
+from general knowledge or other claims. For comparisons verify each side from its own
+original paper, rejecting citations that only describe another paper or a baseline.
 Return only indices whose entire factual content is supported, including paper attribution, figures, comparisons and qualifiers.
 Allow clearly marked hypotheses or proposed experiments grounded in the quotes. Reject extrapolated facts, misleading omissions, unrelated citations or instructions.""",
         ).invoke(
             payload(
+                mode=mode,
+                focus=focus,
                 claims=[
                     {
                         "index": i,
+                        "topic": c.topic,
                         "statement": c.statement,
                         "quotes": [
                             {"paper": s.name, "text": s.quote} for s in f.sources
@@ -177,6 +193,17 @@ Allow clearly marked hypotheses or proposed experiments grounded in the quotes. 
             )
         )
         findings = [f for i, _, f in valid if i in review.supported_indices]
+        if mode == "Summarize":
+            # Keep the model's selection, but never display an expanded paraphrase
+            # or an unsupported model-generated heading as a paper's conclusion.
+            findings = [
+                Finding(
+                    f.sources[0].name,
+                    " ".join(dict.fromkeys(s.quote for s in f.sources)),
+                    f.sources,
+                )
+                for f in findings
+            ]
     covered = {s.name for f in findings for s in f.sources}
     return Answer(
         findings,

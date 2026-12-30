@@ -41,6 +41,7 @@ class PublicConfigResponse(BaseModel):
     analysis_tasks: dict[str, str]
     ranking_options: list[RankingOption]
     max_upload_bytes: int
+    max_upload_request_bytes: int
     max_files_per_upload: int
     max_papers_per_session: int
     max_analysis_papers: int
