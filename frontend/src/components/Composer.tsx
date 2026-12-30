@@ -72,9 +72,15 @@ export function Composer({
         <label htmlFor="workspace-query" className="sr-only">
           {isSearch ? 'Search query' : `${mode} question or optional focus`}
         </label>
-        <input
+        <textarea
           id="workspace-query"
-          type="text"
+          rows={2}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+          }}
           className="composer-input"
           value={question}
           maxLength={maxChars}
@@ -161,7 +167,7 @@ export function Composer({
           </div>
         ) : (
           <p className="task-description">
-            {config.analysis_tasks[mode] ?? ''}
+            {mode === 'Ask' ? 'Shift + Enter for a new line' : config.analysis_tasks[mode]}
           </p>
         )}
       </div>

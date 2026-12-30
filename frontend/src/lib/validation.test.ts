@@ -10,6 +10,7 @@ import {
 
 const LIMITS = {
   max_upload_bytes: 30 * 1024 * 1024,
+  max_upload_request_bytes: 64 * 1024 * 1024,
   max_files_per_upload: 3,
   max_papers_per_session: 4,
 };
@@ -30,6 +31,14 @@ describe('formatBytes', () => {
 });
 
 describe('validatePdfBatch', () => {
+  it('limits the total queued PDF bytes across multiple selections', () => {
+    const first = makeFile('first.pdf', 30 * 1024 * 1024);
+    const second = makeFile('second.pdf', 30 * 1024 * 1024);
+    const third = makeFile('third.pdf', 4 * 1024 * 1024);
+    const result = validatePdfBatch([third], [first, second], 0, LIMITS);
+    expect(result.accepted).toHaveLength(0);
+    expect(result.batchIssue).toMatch(/per batch/i);
+  });
   it('accepts valid PDFs and rejects non-PDF, empty, and oversized files', () => {
     const valid = makeFile('paper.pdf', 1024);
     const badExt = makeFile('notes.txt', 1024, 'text/plain');
@@ -110,7 +119,7 @@ describe('resolveRanking', () => {
 });
 
 describe('formatTurnNotes & notesFilename', () => {
-  it('matches Streamlit plain-text export format', () => {
+  it('exports findings with the limits of automated review', () => {
     const out = formatTurnNotes({
       mode: 'Research gaps',
       question: 'External validity',
@@ -139,11 +148,13 @@ describe('formatTurnNotes & notesFilename', () => {
         'Research gaps',
         'External validity',
         '',
+        'AI-generated findings were checked against extracted quotes and reviewed by a model. Check the original paper; these checks do not establish scientific accuracy.',
+        '',
         'Dataset scope',
         'Only one city was studied.',
         '  Atlas.pdf, PDF p. 1 — “Only one city was studied.”',
         '',
-        'No verified coverage for Beacon.pdf',
+        'No findings passed the automated checks for Beacon.pdf',
       ].join('\n'),
     );
     expect(notesFilename('Research gaps')).toBe('researchx-research-gaps.txt');

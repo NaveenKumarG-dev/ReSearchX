@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useRef, useState, type DragEvent } from 'react';
 import type {
   PaperDTO,
@@ -13,13 +14,13 @@ import {
   IconChevron,
   IconFile,
   IconInfo,
-  IconRefresh,
   IconTrash,
   IconUpload,
   IconX,
 } from './Icons';
 
 interface SidebarProps {
+  uploadHost: HTMLDivElement | null;
   config: PublicConfigResponse | null;
   readiness: ReadinessResponse | null;
   sessionId: string | null;
@@ -38,6 +39,7 @@ interface SidebarProps {
 }
 
 export function Sidebar({
+  uploadHost,
   config,
   readiness,
   sessionId,
@@ -65,6 +67,7 @@ export function Sidebar({
   const scopeSet = new Set(selectedScope);
   const maxPapers = config?.max_papers_per_session ?? 20;
   const maxFileBytes = config?.max_upload_bytes ?? 30 * 1024 * 1024;
+  const maxBatchFileBytes = Math.max(0, (config?.max_upload_request_bytes ?? 64 * 1024 * 1024) - 1024 * 1024);
   const maxFiles = config?.max_files_per_upload ?? 20;
 
   const ingestFileList = (incomingList: FileList | File[]) => {
@@ -111,6 +114,199 @@ export function Sidebar({
     setBatchIssue(null);
   };
 
+  const uploader = (
+    <section className="sidebar-section" aria-labelledby="upload-heading">
+      <h2 id="upload-heading" className="sr-only">
+        Add papers
+      </h2>
+
+      <div
+        className={`dropzone${dragActive ? ' is-active' : ''}${isUploading || !config ? ' is-disabled' : ''}`}
+        onDragEnter={(e) => {
+          e.preventDefault();
+          if (!isUploading && config) setDragActive(true);
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!isUploading && config) setDragActive(true);
+        }}
+        onDragLeave={(e) => {
+          e.preventDefault();
+          setDragActive(false);
+        }}
+        onDrop={handleDrop}
+      >
+        <input
+          ref={inputRef}
+          id="pdf-upload-input"
+          type="file"
+          aria-label="Choose PDF files"
+          accept=".pdf,application/pdf"
+          multiple
+          className="sr-only"
+          tabIndex={-1}
+          disabled={isUploading || !config}
+          onChange={(e) => {
+            if (e.target.files) {
+              ingestFileList(e.target.files);
+            }
+          }}
+        />
+        <IconUpload width={20} height={20} className="dropzone-icon" />
+        <p className="dropzone-text">
+          <span>Drop PDFs here or</span>{' '}
+          <button type="button" className="dropzone-link" disabled={isUploading || !config} onClick={() => inputRef.current?.click()}>
+            Browse files
+          </button>
+        </p>
+        <p className="dropzone-hint">
+          Up to {formatBytes(maxFileBytes)} each · {formatBytes(maxBatchFileBytes)} per batch · max {maxFiles} files
+        </p>
+      </div>
+
+      {batchIssue ? (
+        <p className="sidebar-notice is-warning" role="alert">
+          <IconAlert width={14} height={14} />
+          <span>{batchIssue}</span>
+        </p>
+      ) : null}
+
+      {validationIssues.length > 0 ? (
+        <ul className="import-list" aria-label="Rejected files">
+          {validationIssues.map((issue, idx) => (
+            <li key={`${issue.filename}-${idx}`} className="import-item is-error">
+              <div className="import-item-top">
+                <span className="import-status">Skipped</span>
+                <span className="import-name">{issue.filename}</span>
+              </div>
+              <p className="import-message">{issue.reason}</p>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {stagedFiles.length > 0 ? (
+        <div className="staged-block">
+          <div className="staged-header">
+            <span className="helper-text">
+              {stagedFiles.length} queued ({formatBytes(stagedFiles.reduce((s, f) => s + f.size, 0))})
+            </span>
+            <button
+              type="button"
+              className="text-btn"
+              disabled={isUploading}
+              onClick={() => {
+                setStagedFiles([]);
+                setValidationIssues([]);
+                setBatchIssue(null);
+              }}
+            >
+              Clear queue
+            </button>
+          </div>
+          <ul className="staged-list">
+            {stagedFiles.map((file, idx) => (
+              <li key={`${file.name}-${file.size}-${idx}`} className="staged-item">
+                <IconFile width={14} height={14} className="staged-icon" />
+                <div className="staged-meta">
+                  <span className="staged-name">{file.name}</span>
+                  <span className="staged-size">{formatBytes(file.size)}</span>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={`Remove ${file.name} from queue`}
+                  disabled={isUploading}
+                  onClick={() => removeStaged(idx)}
+                >
+                  <IconX width={14} height={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {isUploading ? (
+        <div className="upload-progress" role="status" aria-live="polite">
+          <div className="progress-track">
+            <div
+              className={`progress-fill${uploadProgress?.percent === null || uploadProgress?.percent === 100 ? ' is-indeterminate' : ''}`}
+              style={{
+                width:
+                  uploadProgress?.percent != null
+                    ? `${Math.max(4, uploadProgress.percent)}%`
+                    : '100%',
+              }}
+            />
+          </div>
+          <div className="progress-row">
+            <span className="helper-text">
+              {uploadProgress?.percent != null && uploadProgress.percent < 100
+                ? `Uploading PDFs… ${uploadProgress.percent}%`
+                : 'Indexing PDFs on server…'}
+            </span>
+            <button
+              type="button"
+              className="text-btn text-btn-danger"
+              onClick={onCancelUpload}
+            >
+              Stop waiting
+            </button>
+          </div>
+        </div>
+      ) : stagedFiles.length > 0 ? (
+        <button
+          type="button"
+          className="btn btn-primary btn-block"
+          disabled={stagedFiles.length === 0 || !config || !sessionId}
+          onClick={handleIndexClick}
+        >
+          Index papers
+        </button>
+      ) : null}
+
+      {importResults.length > 0 ? (
+        <div className="import-results" aria-live="polite">
+          <div className="staged-header">
+            <span className="helper-text">Import summary</span>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={onDismissImportResults}
+            >
+              Dismiss
+            </button>
+          </div>
+          <ul className="import-list">
+            {importResults.map((item, idx) => (
+              <li
+                key={`${item.filename}-${idx}`}
+                className={`import-item is-${item.status}`}
+              >
+                <div className="import-item-top">
+                  <span className="import-status">
+                    {item.status === 'indexed'
+                      ? 'Indexed'
+                      : item.status === 'duplicate'
+                        ? 'Duplicate'
+                        : 'Error'}
+                  </span>
+                  <span className="import-name">
+                    {item.paper?.name ?? item.filename}
+                  </span>
+                </div>
+                {item.message.toLowerCase() !== item.status ? (
+                  <p className="import-message">{item.message}</p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
+
   return (
     <aside
       id="library-sidebar"
@@ -119,10 +315,7 @@ export function Sidebar({
     >
       <div className="sidebar-inner">
         <div className="sidebar-brand-row">
-          <div>
-            <div className="brand">ResearchX</div>
-            <div className="kicker">Personal library</div>
-          </div>
+          <div className="brand"><img src="/book.svg" alt="" width="32" height="32" />ResearchX</div>
           <button
             type="button"
             className="icon-btn sidebar-close-btn"
@@ -134,214 +327,17 @@ export function Sidebar({
         </div>
 
         <div className="session-bar">
-          <span
-            className="session-id"
-            title={sessionId ? `Active session: ${sessionId}` : 'No active session'}
-          >
-            Session {sessionId ? sessionId.slice(0, 8) : '—'}
-          </span>
           <button
             type="button"
-            className="text-btn"
+            className="btn btn-primary btn-block"
             onClick={onNewSession}
             disabled={isUploading}
             title="Start a fresh isolated session"
           >
-            <IconRefresh width={13} height={13} />
+            <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v16M2 10h16" stroke="currentColor" strokeWidth="2"/></svg>
             <span>New session</span>
           </button>
         </div>
-
-        <section className="sidebar-section" aria-labelledby="upload-heading">
-          <h2 id="upload-heading" className="section-label">
-            Add papers
-          </h2>
-
-          <div
-            className={`dropzone${dragActive ? ' is-active' : ''}${isUploading || !config ? ' is-disabled' : ''}`}
-            onDragEnter={(e) => {
-              e.preventDefault();
-              if (!isUploading && config) setDragActive(true);
-            }}
-            onDragOver={(e) => {
-              e.preventDefault();
-              if (!isUploading && config) setDragActive(true);
-            }}
-            onDragLeave={(e) => {
-              e.preventDefault();
-              setDragActive(false);
-            }}
-            onDrop={handleDrop}
-          >
-            <input
-              ref={inputRef}
-              id="pdf-upload-input"
-              type="file"
-              accept=".pdf,application/pdf"
-              multiple
-              className="sr-only"
-              disabled={isUploading || !config}
-              onChange={(e) => {
-                if (e.target.files) {
-                  ingestFileList(e.target.files);
-                }
-              }}
-            />
-            <IconUpload width={20} height={20} className="dropzone-icon" />
-            <p className="dropzone-text">
-              Drop PDF files here or{' '}
-              <label htmlFor="pdf-upload-input" className="dropzone-link">
-                browse
-              </label>
-            </p>
-            <p className="dropzone-hint">
-              Up to {formatBytes(maxFileBytes)} each · max {maxFiles} files
-            </p>
-          </div>
-
-          {batchIssue ? (
-            <p className="sidebar-notice is-warning" role="alert">
-              <IconAlert width={14} height={14} />
-              <span>{batchIssue}</span>
-            </p>
-          ) : null}
-
-          {validationIssues.length > 0 ? (
-            <ul className="import-list" aria-label="Rejected files">
-              {validationIssues.map((issue, idx) => (
-                <li key={`${issue.filename}-${idx}`} className="import-item is-error">
-                  <div className="import-item-top">
-                    <span className="import-status">Skipped</span>
-                    <span className="import-name">{issue.filename}</span>
-                  </div>
-                  <p className="import-message">{issue.reason}</p>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-
-          {stagedFiles.length > 0 ? (
-            <div className="staged-block">
-              <div className="staged-header">
-                <span className="helper-text">
-                  {stagedFiles.length} queued ({formatBytes(stagedFiles.reduce((s, f) => s + f.size, 0))})
-                </span>
-                <button
-                  type="button"
-                  className="text-btn"
-                  disabled={isUploading}
-                  onClick={() => {
-                    setStagedFiles([]);
-                    setValidationIssues([]);
-                    setBatchIssue(null);
-                  }}
-                >
-                  Clear queue
-                </button>
-              </div>
-              <ul className="staged-list">
-                {stagedFiles.map((file, idx) => (
-                  <li key={`${file.name}-${file.size}-${idx}`} className="staged-item">
-                    <IconFile width={14} height={14} className="staged-icon" />
-                    <div className="staged-meta">
-                      <span className="staged-name">{file.name}</span>
-                      <span className="staged-size">{formatBytes(file.size)}</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Remove ${file.name} from queue`}
-                      disabled={isUploading}
-                      onClick={() => removeStaged(idx)}
-                    >
-                      <IconX width={14} height={14} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-
-          {isUploading ? (
-            <div className="upload-progress" role="status" aria-live="polite">
-              <div className="progress-track">
-                <div
-                  className={`progress-fill${uploadProgress?.percent === null || uploadProgress?.percent === 100 ? ' is-indeterminate' : ''}`}
-                  style={{
-                    width:
-                      uploadProgress?.percent != null
-                        ? `${Math.max(4, uploadProgress.percent)}%`
-                        : '100%',
-                  }}
-                />
-              </div>
-              <div className="progress-row">
-                <span className="helper-text">
-                  {uploadProgress?.percent != null && uploadProgress.percent < 100
-                    ? `Uploading PDFs… ${uploadProgress.percent}%`
-                    : 'Indexing PDFs on server…'}
-                </span>
-                <button
-                  type="button"
-                  className="text-btn text-btn-danger"
-                  onClick={onCancelUpload}
-                >
-                  Stop waiting
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-primary btn-block"
-              disabled={stagedFiles.length === 0 || !config || !sessionId}
-              onClick={handleIndexClick}
-            >
-              Index papers
-            </button>
-          )}
-
-          {importResults.length > 0 ? (
-            <div className="import-results" aria-live="polite">
-              <div className="staged-header">
-                <span className="helper-text">Import summary</span>
-                <button
-                  type="button"
-                  className="text-btn"
-                  onClick={onDismissImportResults}
-                >
-                  Dismiss
-                </button>
-              </div>
-              <ul className="import-list">
-                {importResults.map((item, idx) => (
-                  <li
-                    key={`${item.filename}-${idx}`}
-                    className={`import-item is-${item.status}`}
-                  >
-                    <div className="import-item-top">
-                      <span className="import-status">
-                        {item.status === 'indexed'
-                          ? 'Indexed'
-                          : item.status === 'duplicate'
-                            ? 'Duplicate'
-                            : 'Error'}
-                      </span>
-                      <span className="import-name">
-                        {item.paper?.name ?? item.filename}
-                      </span>
-                    </div>
-                    {item.message.toLowerCase() !== item.status ? (
-                      <p className="import-message">{item.message}</p>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-        </section>
-
-        <hr className="sidebar-divider" />
 
         <section className="sidebar-section sidebar-library" aria-labelledby="library-heading">
           <div className="staged-header">
@@ -352,19 +348,16 @@ export function Sidebar({
           </div>
 
           {papers.length === 0 ? (
-            <p className="helper-text">No papers indexed in this session yet.</p>
+            <p className="helper-text">Your indexed papers will appear here.</p>
           ) : (
             <ul className="paper-list">
               {papers.map((paper) => {
                 const inScope = scopeSet.has(paper.id);
                 return (
                   <li key={paper.id} className={`paper-item${inScope ? ' is-in-scope' : ''}`}>
+                    <IconFile className="paper-file" width={23} height={26} />
                     <div className="paper-name-row">
-                      <span
-                        className={`scope-dot${inScope ? ' is-active' : ''}`}
-                        title={inScope ? 'Included in scope' : 'Excluded from scope'}
-                        aria-label={inScope ? 'In scope' : 'Not in scope'}
-                      />
+                      <span className="sr-only">{inScope ? 'In scope' : 'Not in scope'}</span>
                       <span className="paper-name">{paper.name}</span>
                     </div>
                     <p className="paper-meta">
@@ -410,7 +403,7 @@ export function Sidebar({
             ) : (
               <button
                 type="button"
-                className="btn btn-secondary btn-block"
+                className="text-btn clear-library"
                 disabled={isUploading}
                 onClick={() => setConfirmClear(true)}
               >
@@ -420,6 +413,8 @@ export function Sidebar({
             )
           ) : null}
         </section>
+
+        {uploadHost ? createPortal(uploader, uploadHost) : uploader}
 
         <div className="sidebar-footer">
           {config ? (
@@ -459,8 +454,9 @@ export function Sidebar({
             </div>
           ) : null}
 
+          <span className="session-id">Session {sessionId?.slice(0, 8) ?? '—'}</span>
           <p className="privacy-note">
-            Session only. Refreshing preserves this tab while the backend session is active. Search runs locally on the API server. Analysis sends excerpts, filenames and questions to Gemini.
+            Search runs locally. Gemini receives excerpts, filenames and questions for analysis. Papers stay in this session.
           </p>
         </div>
       </div>

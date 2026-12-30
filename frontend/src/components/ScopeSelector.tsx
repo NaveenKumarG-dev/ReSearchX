@@ -37,11 +37,11 @@ export function ScopeSelector({
   };
 
   return (
-    <section className="scope-section" aria-labelledby="scope-heading">
+    <section className={papers.length === 1 ? 'scope-section single-paper' : 'scope-section'} aria-labelledby="scope-heading">
       <div className="scope-header">
         <div className="scope-title-row">
           <h2 id="scope-heading" className="section-label">
-            Papers in scope
+            {papers.length === 1 ? 'Include in query' : 'Papers in scope'}
           </h2>
           <span className="scope-count" aria-live="polite">
             {selectedIds.length} of {papers.length} selected
@@ -50,7 +50,7 @@ export function ScopeSelector({
               : ''}
           </span>
         </div>
-        <div className="scope-actions">
+        {papers.length > 1 && <div className="scope-actions">
           <button
             type="button"
             className="text-btn"
@@ -67,7 +67,7 @@ export function ScopeSelector({
           >
             Clear
           </button>
-        </div>
+        </div>}
       </div>
 
       <div

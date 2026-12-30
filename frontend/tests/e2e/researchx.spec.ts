@@ -20,7 +20,7 @@ test.describe('ResearchX React frontend E2E', () => {
     await page.goto('/');
 
     // Initial state
-    await expect(page.getByRole('heading', { name: 'Explore the evidence' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Workspace' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Start with your papers' })).toBeVisible();
 
     // Verify no secret value leaked anywhere in DOM
@@ -28,7 +28,9 @@ test.describe('ResearchX React frontend E2E', () => {
     expect(bodyText).not.toContain('synthetic-e2e-key-never-sent');
 
     // Upload two synthetic PDFs (Atlas has a blank page 2)
-    await page.locator('#pdf-upload-input').setInputFiles([ATLAS_PDF, BEACON_PDF]);
+    const picker = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Browse files' }).click();
+    await (await picker).setFiles([ATLAS_PDF, BEACON_PDF]);
     await expect(page.getByText('2 queued')).toBeVisible();
     await page.getByRole('button', { name: 'Index papers' }).click();
 
@@ -123,7 +125,7 @@ test.describe('ResearchX React frontend E2E', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
 
-    await expect(page.getByRole('heading', { name: 'Explore the evidence' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Workspace' })).toBeVisible();
 
     // Verify no horizontal overflow on mobile
     const overflow = await page.evaluate(
@@ -136,17 +138,41 @@ test.describe('ResearchX React frontend E2E', () => {
     await expect(openBtn).toBeVisible();
     await openBtn.click();
     await expect(page.locator('#library-sidebar')).toHaveClass(/is-open/);
+    await expect(page.getByRole('button', { name: 'Close library sidebar' })).toBeFocused();
     await page.waitForTimeout(250);
     await page.screenshot({ path: 'test-results/mobile-drawer.png' });
     await page.keyboard.press('Escape');
     await expect(page.locator('#library-sidebar')).not.toHaveClass(/is-open/);
+    await expect(openBtn).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Browse files' })).toBeInViewport();
+    for (const tab of await page.getByRole('tab').all()) {
+      await expect(tab).toBeInViewport({ ratio: 1 });
+    }
+
+    // The same queue must survive moving between the workspace and drawer.
+    await page.locator('#pdf-upload-input').setInputFiles(ATLAS_PDF);
+    await openBtn.click();
+    await expect(page.locator('#library-sidebar').getByText('1 queued')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Index papers' }).click();
+    await page.getByRole('tab', { name: 'Search', exact: true }).click();
+    const query = page.getByRole('textbox', { name: 'Search query' });
+    await query.fill('stratified');
+    await query.press('Shift+Enter');
+    await query.pressSequentially('sampling');
+    await expect(query).toHaveValue('stratified\nsampling');
+    await expect(page.locator('.turn-card')).toHaveCount(0);
+    await query.press('Enter');
+    await expect(page.locator('.passage-item').first()).toBeVisible();
+    await expect(page.locator('.turn-card')).toHaveCount(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 
   test('keyboard accessibility: skip link, tab navigation, backend config disclosure', async ({
     page,
   }) => {
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Explore the evidence' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Workspace' })).toBeVisible();
 
     // Backend configuration disclosure shows safe info and no secrets
     const toggle = page.getByRole('button', { name: 'Backend configuration' });

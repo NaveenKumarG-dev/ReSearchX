@@ -36,12 +36,15 @@ export function validatePdfBatch(
   indexedCount: number,
   config: Pick<
     PublicConfigResponse,
-    'max_upload_bytes' | 'max_files_per_upload' | 'max_papers_per_session'
+    'max_upload_bytes' | 'max_upload_request_bytes' | 'max_files_per_upload' | 'max_papers_per_session'
   >,
 ): FileValidationResult {
   const accepted: File[] = [];
   const rejected: FileValidationIssue[] = [];
   let batchIssue: string | null = null;
+  // Reserve space for multipart headers and boundaries, which count toward the request limit.
+  const batchFileLimit = Math.max(0, config.max_upload_request_bytes - 1024 * 1024);
+  let batchBytes = existingStaged.reduce((sum, file) => sum + file.size, 0);
 
   const seenKeys = new Set(
     existingStaged.map((f) => `${f.name}::${f.size}::${f.lastModified}`),
@@ -90,6 +93,12 @@ export function validatePdfBatch(
       continue;
     }
 
+    if (batchBytes + file.size > batchFileLimit) {
+      batchIssue = `Upload up to ${formatBytes(batchFileLimit)} of PDFs per batch; send the remaining files separately.`;
+      rejected.push({ filename: file.name, reason: 'Batch size limit reached.' });
+      continue;
+    }
+
     if (accepted.length >= maxAddable) {
       if (remainingLibrarySlots <= remainingBatchSlots) {
         batchIssue = `Library holds up to ${config.max_papers_per_session} papers. Remove queued files or clear the library to add more.`;
@@ -105,6 +114,7 @@ export function validatePdfBatch(
 
     seenKeys.add(key);
     accepted.push(file);
+    batchBytes += file.size;
   }
 
   return { accepted, rejected, batchIssue };
@@ -142,7 +152,7 @@ export function formatTurnNotes(turn: TurnDTO): string {
   if (!answer) {
     return '';
   }
-  const lines: string[] = [turn.mode, turn.question, ''];
+  const lines: string[] = [turn.mode, turn.question, '', 'AI-generated findings were checked against extracted quotes and reviewed by a model. Check the original paper; these checks do not establish scientific accuracy.', ''];
   for (const finding of answer.findings) {
     lines.push(finding.topic, finding.statement);
     for (const source of finding.sources) {
@@ -151,7 +161,7 @@ export function formatTurnNotes(turn: TurnDTO): string {
     lines.push('');
   }
   if (answer.missing.length > 0) {
-    lines.push(`No verified coverage for ${answer.missing.join(', ')}`);
+    lines.push(`No findings passed the automated checks for ${answer.missing.join(', ')}`);
   }
   return lines.join('\n');
 }
@@ -161,7 +171,7 @@ export function notesFilename(mode: WorkspaceMode): string {
 }
 
 export const MODE_HINTS: Record<WorkspaceMode, string> = {
-  Ask: 'How do the authors account for dataset bias?',
+  Ask: 'Ask a question about your papers',
   Search: 'Search for a concept, method or dataset…',
   Compare: 'Optional focus, e.g. architecture and training cost',
   Summarize: 'Optional focus, e.g. experimental setup',

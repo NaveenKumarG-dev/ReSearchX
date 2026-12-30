@@ -26,7 +26,7 @@ function CitationItem({ source }: CitationItemProps) {
       </button>
       {open ? (
         <div className="citation-body">
-          <blockquote className="quote">{source.quote}</blockquote>
+          <blockquote className="quote"><mark>{source.quote}</mark></blockquote>
           <p className="citation-passage-label">Surrounding passage</p>
           <p className="passage-text">{source.passage}</p>
         </div>
@@ -77,11 +77,14 @@ export function TurnCard({ turn, turnNumber }: TurnCardProps) {
       <div className="turn-body">
         {answer != null ? (
           <div className="answer-view">
+            <p className="helper-text">
+              Check AI findings against the original paper. Automated checks cannot establish scientific accuracy.
+            </p>
             {answer.findings.length === 0 ? (
               <p className="inline-callout is-warning" role="status">
                 <IconAlert width={15} height={15} />
                 <span>
-                  Insufficient verified evidence. Try a narrower question or inspect Search results.
+                  No findings passed the automated evidence checks. Try a narrower question or inspect Search results.
                 </span>
               </p>
             ) : (
@@ -107,7 +110,7 @@ export function TurnCard({ turn, turnNumber }: TurnCardProps) {
 
             {answer.missing.length > 0 ? (
               <div className="answer-meta">
-                <p className="caption-label">No verified coverage for</p>
+                <p className="caption-label">No findings passed the automated checks for</p>
                 <p className="passage-text">{answer.missing.join(', ')}</p>
               </div>
             ) : null}

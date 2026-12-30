@@ -30,6 +30,7 @@ export interface PublicConfigResponse {
   analysis_tasks: Record<string, string>;
   ranking_options: RankingOption[];
   max_upload_bytes: number;
+  max_upload_request_bytes: number;
   max_files_per_upload: number;
   max_papers_per_session: number;
   max_analysis_papers: number;

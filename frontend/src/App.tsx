@@ -70,6 +70,7 @@ export function App({ client = apiClient }: AppProps) {
   const [isScopeSyncing, setIsScopeSyncing] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [uploadHost, setUploadHost] = useState<HTMLDivElement | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const initStartedRef = useRef(false);
@@ -360,13 +361,25 @@ export function App({ client = apiClient }: AppProps) {
 
   useEffect(() => {
     if (!mobileSidebarOpen) return;
+    const trigger = document.querySelector<HTMLButtonElement>('.mobile-library-btn');
+    const main = document.getElementById('main-content');
+    const small = window.matchMedia('(max-width: 960px)');
+    const close = () => setMobileSidebarOpen(false);
+    small.addEventListener('change', close);
+    if (main) main.inert = true;
+    document.querySelector<HTMLButtonElement>('.sidebar-close-btn')?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setMobileSidebarOpen(false);
       }
     };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      small.removeEventListener('change', close);
+      if (main) main.inert = false;
+      trigger?.focus();
+    };
   }, [mobileSidebarOpen]);
 
   const handleRetryBootstrap = () => {
@@ -435,7 +448,7 @@ export function App({ client = apiClient }: AppProps) {
         setNotice({
           level: 'warning',
           message:
-            'One or more files could not be indexed. Check the import summary in the sidebar.',
+            'One or more files could not be indexed. Check the import summary beside the uploader.',
         });
       }
       return !resp.had_error;
@@ -754,6 +767,7 @@ export function App({ client = apiClient }: AppProps) {
       ) : null}
 
       <Sidebar
+        uploadHost={papers.length || mobileSidebarOpen ? null : uploadHost}
         config={config}
         readiness={readiness}
         sessionId={sessionId}
@@ -866,48 +880,50 @@ export function App({ client = apiClient }: AppProps) {
                 aria-labelledby={`mode-tab-${mode.replace(/\s+/g, '-')}`}
                 className="workspace-panel"
               >
-                <ScopeSelector
-                  papers={papers}
-                  selectedIds={selectedScope}
-                  mode={mode}
-                  maxAnalysisPapers={config.max_analysis_papers}
-                  scopeIssue={scopeIssue}
-                  disabled={isUploading}
-                  onChange={handleScopeChange}
-                />
-
-                <Composer
-                  mode={mode}
-                  question={currentQuestion}
-                  ranking={effectiveRanking}
-                  searchLimit={searchLimit}
-                  config={config}
-                  scopeCount={selectedScope.length}
-                  scopeIssue={scopeIssue}
-                  isScopeSyncing={isScopeSyncing}
-                  isBusy={isBusy}
-                  elapsedSeconds={elapsedSeconds}
-                  onQuestionChange={(value) =>
-                    setQuestions((prev) => ({ ...prev, [mode]: value }))
-                  }
-                  onRankingChange={setRanking}
-                  onLimitChange={setSearchLimit}
-                  onSubmit={() => {
-                    void handleSubmit();
-                  }}
-                  onCancel={handleCancelQuery}
-                />
-
                 {papers.length === 0 ? (
-                  <Onboarding />
+                  <Onboarding mode={mode} uploadRef={setUploadHost} />
                 ) : (
-                  <HistoryList
-                    turns={turns}
-                    isBusy={isBusy}
-                    onClear={() => {
-                      void handleClearTurns();
-                    }}
-                  />
+                  <>
+                    <ScopeSelector
+                      papers={papers}
+                      selectedIds={selectedScope}
+                      mode={mode}
+                      maxAnalysisPapers={config.max_analysis_papers}
+                      scopeIssue={scopeIssue}
+                      disabled={isUploading}
+                      onChange={handleScopeChange}
+                    />
+
+                    <Composer
+                      mode={mode}
+                      question={currentQuestion}
+                      ranking={effectiveRanking}
+                      searchLimit={searchLimit}
+                      config={config}
+                      scopeCount={selectedScope.length}
+                      scopeIssue={scopeIssue}
+                      isScopeSyncing={isScopeSyncing}
+                      isBusy={isBusy}
+                      elapsedSeconds={elapsedSeconds}
+                      onQuestionChange={(value) =>
+                        setQuestions((prev) => ({ ...prev, [mode]: value }))
+                      }
+                      onRankingChange={setRanking}
+                      onLimitChange={setSearchLimit}
+                      onSubmit={() => {
+                        void handleSubmit();
+                      }}
+                      onCancel={handleCancelQuery}
+                    />
+
+                    <HistoryList
+                      turns={turns}
+                      isBusy={isBusy}
+                      onClear={() => {
+                        void handleClearTurns();
+                      }}
+                    />
+                  </>
                 )}
               </div>
             </>

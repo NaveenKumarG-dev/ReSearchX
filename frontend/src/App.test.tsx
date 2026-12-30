@@ -20,6 +20,7 @@ const CONFIG: PublicConfigResponse = {
   },
   ranking_options: ['MiniLM-L6', 'MiniLM-L12', 'Hybrid only'],
   max_upload_bytes: 30 * 1024 * 1024,
+  max_upload_request_bytes: 64 * 1024 * 1024,
   max_files_per_upload: 20,
   max_papers_per_session: 20,
   max_analysis_papers: 8,
@@ -152,7 +153,8 @@ describe('App integration', () => {
     expect(
       screen.getByText(/Set GEMINI_API_KEY in \.env and restart the backend/i),
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Ask Gemini/i })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Ask Gemini/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Browse files' })).toBeEnabled();
   });
 
   it('shows unreachable error and recovers on retry', async () => {
@@ -240,7 +242,7 @@ describe('App integration', () => {
     expect(
       screen.getByText('Atlas achieved 83% accuracy. Only one city was studied.'),
     ).toBeInTheDocument();
-    expect(screen.getByText(/No verified coverage for/i)).toBeInTheDocument();
+    expect(screen.getByText(/No findings passed the automated checks for/i)).toBeInTheDocument();
     expect(screen.getByText(/1 finding withheld during citation review/i)).toBeInTheDocument();
 
     // Download notes

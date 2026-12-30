@@ -1,6 +1,14 @@
 import type { KeyboardEvent } from 'react';
 import type { WorkspaceMode } from '../api/types';
 
+const paths: Record<WorkspaceMode, string> = {
+  Ask: 'M21 11a9 8 0 0 1-9 8 10 10 0 0 1-4-1l-5 3 1.6-5A9 8 0 1 1 21 11Z',
+  Search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
+  Summarize: 'M4 3h16v18H4zM8 8h8M8 12h8M8 16h4',
+  Compare: 'M10 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v4M10 9h11v12H10z',
+  'Research gaps': 'M5 20v-6m7 6V8m7 12V3',
+};
+
 interface ModeTabsProps {
   modes: WorkspaceMode[];
   activeMode: WorkspaceMode;
@@ -50,6 +58,7 @@ export function ModeTabs({ modes, activeMode, onSelect }: ModeTabsProps) {
             onClick={() => onSelect(mode)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
           >
+            <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round"><path d={paths[mode]} /></svg>
             {mode}
           </button>
         );
