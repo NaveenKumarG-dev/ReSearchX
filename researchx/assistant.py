@@ -8,7 +8,7 @@ from .generation import gemini, payload, writer_chain
 from .library import Library, LibraryError
 from .planning import TASKS, plan_search
 from .schemas import Answer, Claim, Draft, Plan, Review
-from .verification import guard_percentages, verify
+from .verification import guard_percentages, review_research_gaps, verify
 
 __all__ = ["TASKS", "Answer", "Claim", "Draft", "Plan", "Review", "analyze", "gemini"]
 
@@ -59,4 +59,10 @@ def analyze(
     result = chain.invoke(searches)
     docs, draft = result["documents"], result["draft"]
     checked = verify(model, docs, draft, names, progress, mode=mode, focus=query)
+    if mode == "Research gaps" and checked.findings:
+        if progress:
+            progress(
+                "Checking research gaps against experiments in the selected papers…"
+            )
+        checked = review_research_gaps(model, lib, scope, checked, names, query)
     return post_filter(checked, names)

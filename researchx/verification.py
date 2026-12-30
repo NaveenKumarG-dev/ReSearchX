@@ -4,7 +4,7 @@ import re
 from decimal import Decimal
 
 from .generation import payload, structured
-from .schemas import Answer, Citation, Finding, Review
+from .schemas import Answer, Citation, Finding, GapReview, Review
 from .typography import PDF_TRANSLATION
 
 _VALID_GROUPED = r"\d{1,3}(?:,\d{3})+(?!,\d)(?:\.\d+)?"
@@ -209,4 +209,82 @@ Allow clearly marked hypotheses or proposed experiments grounded in the quotes. 
         findings,
         [n for n in names if n not in covered],
         len(draft.claims) - len(findings),
+    )
+
+
+def review_research_gaps(model, library, scope, answer: Answer, names, focus) -> Answer:
+    """Look for counterevidence in all selected papers before showing a proposal."""
+    candidates = answer.findings[:8]
+    checks = []
+    for index, finding in enumerate(candidates, 1):
+        passages = library.search(
+            [finding.statement[:700]],
+            scope,
+            limit=max(8, 2 * len(scope)),
+            balanced=True,
+        )
+        checks.append(
+            {
+                "index": index,
+                "topic": finding.topic,
+                "statement": finding.statement,
+                "cited_passages": [
+                    {"paper": source.name, "text": source.passage}
+                    for source in finding.sources
+                ],
+                "experiment_search": [
+                    {"paper": passage.metadata["name"], "text": passage.page_content}
+                    for passage in passages
+                ],
+            }
+        )
+
+    review = structured(
+        model,
+        GapReview,
+        """Review existing evidence-supported research-gap findings against the cited passages
+and experiment search results. Classify each index once. The allowable classes are
+reported_limitation, unanswered_author_plan, distinct_proposed_experiment,
+already_reported, not_a_gap and insufficient_evidence.
+Consider the topic and statement together. Keep accurately attributed author limitations
+and future plans when they match the user's focus. Reject background, architecture
+descriptions, ordinary results, and claims of improvement that do not identify a concrete
+limitation or open direction. Reject a future plan as a gap if another selected paper
+already reports doing the same work.
+For any recommendation, including one phrased as a question, replication, or proposed
+ablation, check all provided papers for equivalent work. Reject if any selected paper
+reports performing the same experiment or answering the same question with an equivalent
+intervention and evaluation. Pay attention to past-tense results and section references.
+A changed name, wording, or motivation is insufficient. Keep an extension only if it is
+explicitly labeled as proposed and states a material difference in the tested setting,
+intervention, or outcome. Reject proposals with insufficient evidence to make that
+distinction. If the focus asks for reported limitations or plans only, discard all new
+proposals. Do not treat missing search results as evidence of novelty.""",
+    ).invoke(payload(focus=focus, findings=checks))
+    approved = {
+        decision.index
+        for decision in review.decisions
+        if decision.classification
+        in {
+            "reported_limitation",
+            "unanswered_author_plan",
+            "distinct_proposed_experiment",
+        }
+    }
+    rejected = {
+        decision.index
+        for decision in review.decisions
+        if decision.classification
+        in {"already_reported", "not_a_gap", "insufficient_evidence"}
+    }
+    findings = [
+        finding
+        for index, finding in enumerate(candidates, 1)
+        if index in approved and index not in rejected
+    ]
+    covered = {source.name for finding in findings for source in finding.sources}
+    return Answer(
+        findings,
+        [name for name in names if name not in covered],
+        answer.rejected + len(answer.findings) - len(findings),
     )

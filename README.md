@@ -112,7 +112,7 @@ The API returns passages or reviewed findings to the requesting client. Dotted a
 3. **Rank.** Search can rerank 16 candidates with MiniLM-L6 or 32 with MiniLM-L12 for a single paper. Failed reranking falls back to hybrid results with a warning. Analysis instead balances context across papers, prioritizes leading matches and discounts repeated pages within a default budget of 14–40 passages.
 4. **Verify.** Gemini drafts claims with numbered sources. ResearchX resolves filenames and pages locally and matches contiguous quotations against normalized passage text. Compare requires two distinct source papers per finding. Summarize displays the reviewed excerpts from one paper at a time. A separate Gemini pass assesses support, and a local check rejects explicit percentages absent from the cited quotes.
 
-A quotation establishes provenance. It cannot establish that a conclusion is scientifically sound. Check qualifiers, denominators and whether a proposed experiment was already performed. Research gaps can miss a relevant paper or mistake prior work for a future direction.
+A quotation establishes provenance. It cannot establish that a conclusion is scientifically sound. Research gaps searches the selected papers again for experiments related to each finding. A second review withholds proposals that repeat reported work or lack a clear distinction from it. Check proposed directions against the papers and wider literature. The review depends on the passages retrieved and does not establish novelty.
 
 ## API
 
@@ -150,7 +150,7 @@ Process environment variables take precedence over root `.env` values. For Vite 
 - **Local deployment.** Run one API worker. The launcher requires loopback binding. Origin checks restrict browser writes. The application has no user authentication or parser sandbox. Use trusted files and keep the API off untrusted networks.
 - **Lifetime.** In-memory indexes and history disappear on restart, expiry or eviction. Refresh can reconnect an active tab. Model weights remain under `.cache/embed` and `.cache/rank`. Saved notes remain on disk. Disable external tracing for private work.
 - **Import.** Up to 20 files per batch and 20 papers per session. Each PDF is limited to 30 MB, 300 pages, 2 million extracted characters and 1,500 passages. The API allows two concurrent uploads and 64 MB per multipart request. React reserves 1 MB for framing.
-- **Analysis.** Select up to eight papers. Questions are limited to 1,500 characters. A request may involve planning, writing and review calls plus retries.
+- **Analysis.** Select up to eight papers. Questions are limited to 1,500 characters. A request may involve planning, writing and review calls plus retries. Research gaps can add another review call to check for experiments already reported.
 - **Extraction.** Unlock encrypted PDFs and run OCR on scans before importing. Tables, columns, figures and equations may lose structure. The embedding model targets English, and exact vector scans suit small libraries.
 
 ## Repository map
