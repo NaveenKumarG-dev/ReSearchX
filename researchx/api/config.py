@@ -36,6 +36,8 @@ class Settings:
     session_ttl_seconds: int = 3600
     max_sessions: int = 64
     max_upload_bytes: int = 30 * 1024 * 1024
+    max_upload_request_bytes: int = 64 * 1024 * 1024
+    max_concurrent_uploads: int = 2
     max_files_per_upload: int = 20
     max_papers_per_session: int = 20
     max_turns_per_session: int = 20
