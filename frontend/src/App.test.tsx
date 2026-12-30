@@ -175,6 +175,28 @@ describe('App integration', () => {
     expect(await screen.findByText('Start with your papers')).toBeInTheDocument();
   });
 
+  it('shows an empty search result without dropping the selected paper', async () => {
+    const user = userEvent.setup();
+    const client = createMockClient({
+      listPapers: vi.fn().mockResolvedValue({
+        papers: [PAPER_ATLAS],
+        selected_scope: ['p-atlas'],
+      }),
+      search: vi.fn().mockResolvedValue({
+        turn: { mode: 'Search', question: 'unmatched topic', results: [] },
+        turn_count: 1,
+      }),
+    });
+
+    render(<App client={client} />);
+    await user.click(await screen.findByRole('tab', { name: 'Search' }));
+    await user.type(screen.getByRole('textbox'), 'unmatched topic');
+    await user.click(screen.getByRole('button', { name: 'Search passages' }));
+
+    expect(await screen.findByText(/No matching passages found/i)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Atlas.pdf' })).toBeChecked();
+  });
+
   it('supports upload, ranking scope rules, citations, notes export, and library clear', async () => {
     const user = userEvent.setup();
     const client = createMockClient();

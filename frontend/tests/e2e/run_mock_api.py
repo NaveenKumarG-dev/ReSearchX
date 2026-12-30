@@ -6,6 +6,7 @@ Run from D:\\ReSearchX\\frontend with the project venv Python:
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from io import BytesIO
@@ -44,7 +45,7 @@ class SyntheticEmbedder:
             arr[0] = 1.0
         return arr.tolist()
 
-    def embed(self, texts: list[str], batch_size: int = 32) -> np.ndarray:  # noqa: ARG002
+    def embed(self, texts: list[str], batch_size: int = 32) -> np.ndarray:
         return np.asarray([self._vec(t) for t in texts], dtype=np.float32)
 
     def query_embed(self, queries: list[str]) -> list[np.ndarray]:
@@ -52,7 +53,7 @@ class SyntheticEmbedder:
 
 
 class SyntheticRanker:
-    def rerank(self, query: str, texts: list[str], batch_size: int = 8) -> list[float]:  # noqa: ARG002
+    def rerank(self, query: str, texts: list[str], batch_size: int = 8) -> list[float]:
         terms = {t.strip(".,;:!?").lower() for t in query.split() if t.strip()}
         return [float(sum(1 for t in terms if t in text.lower())) for text in texts]
 
@@ -64,33 +65,25 @@ class SyntheticLLM:
                 return Plan(standalone="accuracy", searches=["city bias"])
             if schema == Review:
                 return Review(supported_indices=[1])
-            # Find the actual supplied passage containing the Atlas quote so real
-            # citation verification passes regardless of retrieval ordering.
-            import json as _json
-
-            source_id = 1
-            quote = "Atlas achieved 83% accuracy."
-            try:
-                raw_json = prompt_value.to_messages()[-1].content
-                data = _json.loads(raw_json)
-                for item in data.get("passages", []):
-                    body = str(item.get("text") or "")
-                    if quote in body:
-                        source_id = int(item["source"])
-                        break
-            except Exception:
-                pass
+            passages = json.loads(prompt_value.to_messages()[-1].content)["passages"]
+            quotes = {
+                "Atlas.pdf": "Atlas achieved 83% accuracy. Only one city was studied.",
+                "Beacon.pdf": "Beacon explores galaxy rotation curves using optical spectroscopy.",
+            }
+            evidence = [
+                {"source": item["source"], "quote": quotes[item["paper"]]}
+                for item in passages
+                if item["paper"] in quotes and quotes[item["paper"]] in item["text"]
+            ]
             return Draft(
                 claims=[
                     Claim(
-                        topic="Accuracy",
-                        statement="Atlas achieved 83% accuracy in a single city.",
-                        evidence=[
-                            {
-                                "source": source_id,
-                                "quote": quote,
-                            }
-                        ],
+                        topic="Study focus",
+                        statement=(
+                            "Atlas achieved 83% accuracy in a single city, while Beacon "
+                            "studied galaxy rotation using optical spectroscopy."
+                        ),
+                        evidence=evidence,
                     )
                 ]
             )

@@ -67,6 +67,7 @@ test.describe('ResearchX React frontend E2E', () => {
     // Expand citation & verify exact quote + surrounding passage
     const citationToggle = page.getByRole('button', { name: /Atlas\.pdf · PDF p\. 1/i });
     await expect(citationToggle).toBeVisible();
+    await expect(page.getByRole('button', { name: /Beacon\.pdf · PDF p\. 1/i })).toBeVisible();
     await citationToggle.click();
     await expect(
       page.getByText('Atlas achieved 83% accuracy. Only one city was studied.').first(),
