@@ -11,7 +11,7 @@ ALLOWED_RERANKERS = frozenset({L6, L12})
 
 
 class ModelRegistry:
-    """Caches model instances across sessions without coupling to Streamlit."""
+    """Caches model instances across API sessions."""
 
     def __init__(
         self,

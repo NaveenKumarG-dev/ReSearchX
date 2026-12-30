@@ -3,7 +3,6 @@ name = "researchx"
 version = "0.1.0"
 requires-python = ">=3.12,<3.14"
 dependencies = [
- "streamlit>=1.52,<2",
  "langchain-core>=1,<2",
  "langchain-google-genai>=4,<5",
  "langchain-text-splitters>=1,<2",
@@ -15,10 +14,12 @@ dependencies = [
  "numpy>=2",
  "pydantic>=2",
  "fastapi>=0.115,<1",
+ "python-multipart>=0.0.37,<1",
+ "uvicorn>=0.58,<1",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "reportlab>=4", "ruff>=0.12"]
+dev = ["httpx>=0.28,<1", "pytest>=8", "reportlab>=4", "ruff>=0.12"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
