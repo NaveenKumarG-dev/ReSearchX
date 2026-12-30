@@ -189,7 +189,7 @@ Allow clearly marked hypotheses or proposed experiments grounded in the quotes. 
                         ],
                     }
                     for i, c, f in valid
-                ]
+                ],
             )
         )
         findings = [f for i, _, f in valid if i in review.supported_indices]

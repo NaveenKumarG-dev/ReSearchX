@@ -37,13 +37,6 @@ Open `http://127.0.0.1:5173`. Vite proxies `/api`, `/healthz` and `/readyz` to t
 
 **4. Enable analysis if needed.** Create a root `.env` from [.env.example](.env.example) if one does not already exist. Set `GEMINI_API_KEY` using a [Google AI Studio key](https://aistudio.google.com/apikey) and restart the API. Keep the key on the backend. Analysis sends the question, relevant history, filenames and retrieved excerpts to Google. Provider quotas and charges may apply.
 
-<details>
-<summary>Run the alternative Streamlit client</summary>
-
-Keep FastAPI running. From the repository root, run `uv run --locked streamlit run app.py` and open `http://127.0.0.1:8501`. Streamlit uses the same HTTP API as React. Set `RESEARCHX_API_URL` if the API address changes.
-
-</details>
-
 ## Working with papers
 
 | Mode | What to try | Evidence returned |
@@ -89,7 +82,6 @@ These Chrome captures use [Attention Is All You Need](https://arxiv.org/abs/1706
 ```mermaid
 flowchart TB
   R["React 19 · TypeScript · Vite"] -->|HTTP via Vite proxy| API
-  S["Streamlit client"] -->|HTTP| API
   API["FastAPI · Pydantic · Uvicorn"] --> Session["Session manager · scope and history"]
   Session -->|Upload| PDF["pypdf · page extraction and chunking"]
   PDF --> E["FastEmbed · BGE embeddings"]
@@ -147,7 +139,6 @@ Process environment variables take precedence over root `.env` values. For Vite 
 | `GEMINI_MODEL` | `gemini-3.1-flash-lite` | Gemini model supporting structured output |
 | `RESEARCHX_API_HOST` | `127.0.0.1` | Loopback bind address |
 | `RESEARCHX_API_PORT` | `8000` | API port |
-| `RESEARCHX_API_URL` | `http://127.0.0.1:8000` | Streamlit API destination |
 | `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8000` | Vite development and preview proxy target |
 | `VITE_API_BASE_URL` | Same origin | Direct browser API destination |
 | `RESEARCHX_CORS_ORIGINS` | Empty | Comma-separated additional browser origins |
@@ -170,7 +161,6 @@ Process environment variables take precedence over root `.env` values. For Vite 
 | [researchx/api](researchx/api) | Routes, contracts, model registry, worker dispatch and session lifecycle |
 | [researchx/library.py](researchx/library.py) | Library operations over ingestion, storage and retrieval |
 | [researchx/assistant.py](researchx/assistant.py) | Query planning, generation and [evidence verification](researchx/verification.py) |
-| [researchx/ui](researchx/ui) | Streamlit client and views launched by [app.py](app.py) |
 | [evaluation](evaluation) | QASPER experiments, scoring and charts |
 | [tests](tests) and [frontend/tests](frontend/tests) | Python and browser regression suites |
 
@@ -207,15 +197,15 @@ npm run build
 npm run test:e2e
 ```
 
-Run backend and Streamlit checks from the repository root.
+Run backend checks from the repository root.
 
 ```sh
 uv run --locked pytest -q
-uv run --locked ruff check app.py researchx evaluation tests
-uv run --locked ruff format --check app.py researchx evaluation tests
+uv run --locked ruff check researchx evaluation tests
+uv run --locked ruff format --check researchx evaluation tests
 ```
 
-Default tests include the real embedding model, both MiniLM cross-encoders (L6 and L12), and Streamlit with a simulated Gemini responder. Use `pytest -m "not integration and not live"` inside the environment for lightweight checks without model downloads.
+Default tests include API tests with a simulated Gemini responder and retrieval parity checks using the real embedding model and both MiniLM rerankers. Use `uv run --locked pytest -m "not integration and not live"` for lightweight checks without model downloads.
 
 For live tests with synthetic papers and your configured key, run the following in PowerShell. These tests consume Gemini quota and outputs may vary.
 

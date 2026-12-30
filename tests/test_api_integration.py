@@ -1,6 +1,5 @@
-"""Integration tests comparing FastAPI backend retrieval parity and Streamlit client flow."""
+"""Integration tests comparing FastAPI retrieval parity with the direct library."""
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 from test_api import FakeLLM
@@ -19,7 +18,6 @@ from researchx.neural import (
     search_order,
     z_fusion_order,
 )
-from researchx.ui.client import ResearchXClient
 
 
 @pytest.mark.integration
@@ -78,91 +76,37 @@ def test_api_retrieval_parity_with_direct_library():
         llm_factory=lambda: FakeLLM(),
     )
     with TestClient(app) as tc:
-        api = ResearchXClient(client=tc)
-        sid = api.create_session()["session_id"]
-        up = api.upload_papers(sid, docs_in)
-        pids_api = [p["id"] for p in up["papers"]]
+        session = tc.post("/api/v1/sessions")
+        session.raise_for_status()
+        sid = session.json()["session_id"]
+        prefix = f"/api/v1/sessions/{sid}"
+        headers = {"X-Session-Id": sid}
+        upload = tc.post(
+            f"{prefix}/papers",
+            headers=headers,
+            files=[
+                ("files", (name, data, "application/pdf")) for name, data in docs_in
+            ],
+        )
+        upload.raise_for_status()
+        pids_api = [p["id"] for p in upload.json()["papers"]]
         assert pids_api == pids_direct
 
-        api_hybrid = [
-            (r["name"], r["page"], r["text"])
-            for r in api.search(sid, query, pids_api, ranking="Hybrid only")["turn"][
-                "results"
-            ]
-        ]
-        api_l6 = [
-            (r["name"], r["page"], r["text"])
-            for r in api.search(sid, query, pids_api, ranking="MiniLM-L6")["turn"][
-                "results"
-            ]
-        ]
-        api_l12 = [
-            (r["name"], r["page"], r["text"])
-            for r in api.search(sid, query, [pids_api[0]], ranking="MiniLM-L12")[
-                "turn"
-            ]["results"]
-        ]
-
-        assert api_hybrid == direct_hybrid
-        assert api_l6 == direct_l6
-        assert api_l12 == direct_l12
-
-
-def test_client_handles_unavailable_backend():
-    def down(_req: httpx.Request):
-        raise httpx.ConnectError("connection refused")
-
-    hc = httpx.Client(
-        base_url="http://127.0.0.1:9", transport=httpx.MockTransport(down)
-    )
-    api = ResearchXClient(client=hc)
-    try:
-        from researchx.ui.client import ApiError
-
-        with pytest.raises(ApiError) as exc_info:
-            api.health()
-        assert exc_info.value.code == "BACKEND_UNAVAILABLE"
-    finally:
-        hc.close()
-
-
-def test_frontend_has_no_direct_backend_imports():
-    import ast
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parent.parent
-    ui_files = [
-        root / "app.py",
-        root / "researchx" / "ui" / "sidebar.py",
-        root / "researchx" / "ui" / "results.py",
-        root / "researchx" / "ui" / "client.py",
-    ]
-    forbidden_prefixes = (
-        "researchx.library",
-        "researchx.assistant",
-        "researchx.embeddings",
-        "researchx.neural",
-        "researchx.pdf",
-        "researchx.chunking",
-        "researchx.storage",
-        "researchx.lexical",
-        "researchx.retrieval",
-        "researchx.reranking",
-        "researchx.generation",
-        "researchx.planning",
-        "researchx.verification",
-        "researchx.api",
-        "dotenv",
-    )
-    for path in ui_files:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                assert not node.module.startswith(forbidden_prefixes), (
-                    f"{path.name} imports forbidden backend module {node.module}"
-                )
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert not alias.name.startswith(forbidden_prefixes), (
-                        f"{path.name} imports forbidden backend module {alias.name}"
-                    )
+        for ranking, scope, expected in [
+            ("Hybrid only", pids_api, direct_hybrid),
+            ("MiniLM-L6", pids_api, direct_l6),
+            ("MiniLM-L12", pids_api[:1], direct_l12),
+        ]:
+            response = tc.post(
+                f"{prefix}/search",
+                headers=headers,
+                json={
+                    "query": query,
+                    "paper_ids": scope,
+                    "ranking": ranking,
+                    "limit": 10,
+                },
+            )
+            response.raise_for_status()
+            results = response.json()["turn"]["results"]
+            assert [(r["name"], r["page"], r["text"]) for r in results] == expected

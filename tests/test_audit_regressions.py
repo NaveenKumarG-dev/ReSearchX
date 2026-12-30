@@ -3,16 +3,11 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
-from fastapi.testclient import TestClient
 from langchain_core.runnables import RunnableLambda
-from streamlit.testing.v1 import AppTest
-from test_library import Model, pdf
+from test_library import Model
 
 from evaluation import dashboard, judge
-from researchx.api import Settings, create_app
-from researchx.api.models import ModelRegistry
 from researchx.chunking import Chunker, _detect_heading
 from researchx.domain import LibraryError
 from researchx.embeddings import (
@@ -31,8 +26,6 @@ from researchx.pdf import read_pdf
 from researchx.planning import plan_search
 from researchx.schemas import Plan
 from researchx.storage import SQLiteStore
-from researchx.ui.client import ResearchXClient
-from researchx.ui.results import _md_escape
 from researchx.verification import percentages_supported
 
 
@@ -279,16 +272,6 @@ class TestPlannerConfigAndIngestion:
         with pytest.raises(LibraryError, match="Too much text"):
             read_pdf(b"%PDF-1.4\nplaceholder")
 
-    def test_app_whitespace_api_key_shows_setup_banner(self, monkeypatch):
-        monkeypatch.setenv("GEMINI_API_KEY", "   ")
-        app = create_app(settings=Settings(load_dotenv_on_start=False))
-        app_path = str(Path(__file__).resolve().parent.parent / "app.py")
-        with TestClient(app) as tc:
-            at = AppTest.from_file(app_path, default_timeout=20)
-            at.session_state["api_client"] = ResearchXClient(client=tc)
-            at.run()
-            assert any("GEMINI_API_KEY" in i.value for i in at.info)
-
     def test_ingestion_sanitizes_control_chars_and_collisions(self):
         store = SQLiteStore()
         papers = {}
@@ -316,94 +299,7 @@ class TestPlannerConfigAndIngestion:
             store.close()
 
 
-class TestUiAndEvalRegressions:
-    def test_ui_scope_validation_reorder_and_empty_search(self):
-        class FastEnc:
-            def embed(self, texts, **k):
-                return [np.ones(4, dtype=np.float32) for _ in texts]
-
-            query_embed = embed
-
-        api_app = create_app(
-            settings=Settings(load_dotenv_on_start=False),
-            models=ModelRegistry(embed_factory=FastEnc),
-        )
-        app_path = str(Path(__file__).resolve().parent.parent / "app.py")
-        with TestClient(api_app) as tc:
-            at = AppTest.from_file(app_path, default_timeout=30)
-            at.session_state["api_client"] = ResearchXClient(client=tc)
-            at.run()
-
-            at.file_uploader[0].set_value(
-                [("Atlas.pdf", pdf("Atlas used CNN."), "application/pdf")]
-            ).run()
-            next(b for b in at.button if b.label == "Index papers").click().run()
-            assert at.session_state.batch == 1
-
-            at.segmented_control[0].set_value("Compare").run()
-            btn = next(b for b in at.button if b.label == "Compare papers")
-            assert btn.disabled
-            assert any("at least two papers" in w.value for w in at.warning)
-
-            files = [
-                (f"p{i}.pdf", pdf(f"Paper {i} content."), "application/pdf")
-                for i in range(2, 10)
-            ]
-            at.file_uploader[0].set_value(files).run()
-            next(b for b in at.button if b.label == "Index papers").click().run()
-            assert len(at.session_state.papers) == 9
-
-            at.segmented_control[0].set_value("Ask").run()
-            assert next(b for b in at.button if b.label == "Ask Gemini").disabled
-            assert any("at most eight papers" in w.value for w in at.warning)
-
-            at.segmented_control[0].set_value("Search").run()
-            assert not next(
-                b for b in at.button if b.label == "Search passages"
-            ).disabled
-
-            # Reordering scope preserves conversation turns.
-            keys = list(at.session_state.papers)
-            at.session_state.turns = [
-                {"mode": "Search", "question": "q", "results": []}
-            ]
-            at.session_state.active = frozenset(keys[:2])
-            at.multiselect[0].set_value([keys[1], keys[0]]).run()
-            assert len(at.session_state.turns) == 1
-            assert any("No matching passages found" in i.value for i in at.info)
-
-            # Markdown-sensitive characters are escaped in expander labels.
-            assert _md_escape("Atlas.pdf") == "Atlas.pdf"
-            assert _md_escape(":red[x]_$1*") == r":red\[x\]\_\$1\*"
-
-            # Export filename includes mode.
-            at.session_state.turns = [
-                {
-                    "mode": "Compare",
-                    "question": "focus",
-                    "answer": {
-                        "findings": [
-                            {
-                                "topic": "Topic",
-                                "statement": "Statement",
-                                "sources": [
-                                    {
-                                        "name": "Atlas.pdf",
-                                        "page": 1,
-                                        "quote": "Atlas used CNN.",
-                                        "passage": "Atlas used CNN.",
-                                    }
-                                ],
-                            }
-                        ],
-                        "missing": [],
-                        "rejected": 0,
-                    },
-                }
-            ]
-            at.run()
-            assert len(at.get("download_button")) == 1
-
+class TestEvaluationRegressions:
     def test_judge_missing_key_raises_value_error(self, monkeypatch):
         monkeypatch.setattr(judge, "load_dotenv", lambda: None)
         monkeypatch.delenv("GEMINI_API_KEY", raising=False)

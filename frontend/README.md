@@ -1,16 +1,16 @@
 # ResearchX Frontend (React + Vite + TypeScript)
 
-Independent browser frontend communicating strictly with the ResearchX FastAPI backend over versioned HTTP contracts (`/api/v1/*`, `/healthz`, `/readyz`). The original Streamlit frontend (`../app.py`) remains preserved.
+The ResearchX browser workspace uses the FastAPI HTTP endpoints under `/api/v1`, plus `/healthz` and `/readyz`.
 
 ## Prerequisites
 
-- Node.js 20+ (tested on Node 24.11)
+- Node.js 22.12 or later (tested on Node 24.11)
 - Running ResearchX FastAPI backend (`uv run --locked python -m researchx.api` from repo root)
 
 ## Quick start
 
 ```sh
-npm install
+npm ci
 npm run dev
 ```
 
