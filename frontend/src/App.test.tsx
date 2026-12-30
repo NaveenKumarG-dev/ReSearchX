@@ -177,6 +177,7 @@ describe('App integration', () => {
 
   it('shows an empty search result without dropping the selected paper', async () => {
     const user = userEvent.setup();
+    sessionStorage.setItem('researchx.session_id', '11111111-1111-1111-1111-111111111111');
     const client = createMockClient({
       listPapers: vi.fn().mockResolvedValue({
         papers: [PAPER_ATLAS],
@@ -190,7 +191,7 @@ describe('App integration', () => {
 
     render(<App client={client} />);
     await user.click(await screen.findByRole('tab', { name: 'Search' }));
-    await user.type(screen.getByRole('textbox'), 'unmatched topic');
+    await user.type(await screen.findByRole('textbox', { name: 'Search query' }), 'unmatched topic');
     await user.click(screen.getByRole('button', { name: 'Search passages' }));
 
     expect(await screen.findByText(/No matching passages found/i)).toBeInTheDocument();
